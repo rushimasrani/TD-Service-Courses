@@ -129,6 +129,7 @@ export interface FbqFunction {
   push?: (...args: unknown[]) => void;
   loaded?: boolean;
   version?: string;
+  disablePushState?: boolean;
 }
 
 export interface MetaPixelContext {
@@ -524,17 +525,23 @@ export function isMetaPixelLoadedInDocument(): boolean {
 
 /**
  * Installs the standard Meta Pixel fbq command queue stub safely (idempotent).
+ * Sets Meta's documented `fbq.disablePushState = true` BEFORE fbevents.js loads so
+ * Meta's implicit History API (pushState/replaceState) hook never fires automatic
+ * PageViews alongside our centralized React Router tracker.
  */
 function ensureFbqStub(win: Window & { fbq?: FbqFunction; _fbq?: FbqFunction }): FbqFunction {
   if (typeof win.fbq === 'function') {
+    win.fbq.disablePushState = true;
     return win.fbq;
   }
 
-  const fbqStub: FbqFunction = function (...args: unknown[]) {
+  const fbqStub: FbqFunction = function () {
     if (fbqStub.callMethod) {
-      fbqStub.callMethod(...args);
+      // eslint-disable-next-line prefer-rest-params
+      fbqStub.callMethod.apply(fbqStub, arguments as unknown as unknown[]);
     } else if (fbqStub.queue) {
-      fbqStub.queue.push(args);
+      // eslint-disable-next-line prefer-rest-params
+      fbqStub.queue.push(arguments as unknown as unknown[]);
     }
   };
 
@@ -542,6 +549,7 @@ function ensureFbqStub(win: Window & { fbq?: FbqFunction; _fbq?: FbqFunction }):
   fbqStub.loaded = true;
   fbqStub.version = '2.0';
   fbqStub.push = fbqStub;
+  fbqStub.disablePushState = true;
 
   win.fbq = fbqStub;
   if (!win._fbq) {
@@ -626,7 +634,9 @@ function loadMetaPixelScript(
 }
 
 /**
- * Initializes the single approved Pixel ID for this document (never initializes two Pixels).
+ * Initializes the single hostname-approved Pixel ID for this document (never initializes two Pixels).
+ * Intentionally does NOT dispatch PageView here; `syncAndTrackMetaPageView` is the sole
+ * authoritative owner of both the initial PageView and subsequent SPA PageViews.
  */
 function ensurePixelInitialized(
   win: Window & { fbq?: FbqFunction; _fbq?: FbqFunction },
@@ -640,6 +650,8 @@ function ensurePixelInitialized(
   const fbq = ensureFbqStub(win);
 
   try {
+    // Keep Meta's implicit History API auto-tracking disabled on SPA route changes
+    fbq.disablePushState = true;
     // Disable automatic event scraping and automatic metadata collection
     fbq('set', 'autoConfig', false, pixelId);
     fbq('consent', 'grant');

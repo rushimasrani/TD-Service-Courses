@@ -113,7 +113,7 @@ function createMockHarness(hostname = 'techdefends.com', autoLoad = true): MockH
         fbqCalls.push(args);
       };
       for (const q of queued) {
-        fbqCalls.push(q);
+        fbqCalls.push(Array.from(q as ArrayLike<unknown>));
       }
     }
   };
@@ -790,6 +790,32 @@ test('23. Pre-consent visited routes are never replayed when Marketing consent i
   const elig = evaluateMetaPixelEligibility({ hostname: 'techdefends.com', pathname: '/contact' }, granted);
   assert.equal(elig.eligible, true);
   assert.equal(elig.pixelId, '2175467999811760');
+});
+
+// 24. Documented disablePushState flag is set BEFORE fbevents.js loads to prevent automatic SPA duplicate PageViews
+test('24. fbq.disablePushState is set true before fbevents.js loads and undocumented allowDuplicatePageViews is not set', () => {
+  const storage = new MemoryStorage();
+  const h = createMockHarness('techdefends.com', false);
+  const granted = acceptAllConsent({ storage });
+
+  // Trigger script load (before onload fires)
+  syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, granted);
+  assert.equal(h.injectedScripts.length, 1);
+  // Critical: disablePushState MUST be true BEFORE fbevents.js executes so Meta skips hooking history.pushState
+  assert.equal(h.win.fbq?.disablePushState, true);
+  assert.equal((h.win.fbq as unknown as Record<string, unknown>)?.allowDuplicatePageViews, undefined);
+
+  // Complete script load -> exactly 1 init and 1 initial PageView
+  h.completeNextScriptLoad();
+  assert.equal(h.win.fbq?.disablePushState, true);
+  assert.equal(h.fbqCalls.filter((c) => c[0] === 'init').length, 1);
+  assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 1);
+
+  // Subsequent SPA navigation -> still exactly 1 PageView per route change, 0 duplicate on unchanged route
+  assert.equal(syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/about' }, granted).tracked, true);
+  assert.equal(syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/about' }, granted).tracked, false);
+  assert.equal(syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, granted).tracked, true);
+  assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 3);
 });
 
 // Execute all tests
