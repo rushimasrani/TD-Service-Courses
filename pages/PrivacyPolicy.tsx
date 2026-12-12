@@ -1,7 +1,8 @@
 import React from 'react';
-import { Shield, Lock, FileText } from 'lucide-react';
+import { Shield, Lock, FileText, SlidersHorizontal } from 'lucide-react';
 import { Reveal } from '../components/Reveal';
 import { COMPANY_NAME, COMPANY_EMAIL } from '../constants';
+import { openCookiePreferences } from '../utils/consent';
 
 const PrivacyPolicy: React.FC = () => {
   return (
@@ -25,10 +26,10 @@ const PrivacyPolicy: React.FC = () => {
         <Reveal delay={0.2}>
           <div className="bg-white p-8 md:p-12 rounded-2xl shadow-sm border border-slate-100">
             <div className="flex items-center gap-2 mb-8 text-brand-600 border-b border-slate-100 pb-6">
-               <Shield size={24} />
-               <span className="font-bold text-sm uppercase tracking-wide">Data Protection & Privacy</span>
+              <Shield size={24} />
+              <span className="font-bold text-sm uppercase tracking-wide">Data Protection &amp; Privacy</span>
             </div>
-            
+
             <div className="space-y-8 text-slate-600 leading-relaxed">
               <section>
                 <h2 className="text-2xl font-bold text-slate-900 mb-4 flex items-center gap-2">
@@ -47,9 +48,41 @@ const PrivacyPolicy: React.FC = () => {
                   We may collect information about you in a variety of ways. The information we may collect on the Site includes:
                 </p>
                 <ul className="list-disc pl-6 space-y-2">
-                  <li><strong>Personal Data:</strong> Personally identifiable information, such as your name, shipping address, email address, and telephone number, that you voluntarily give to us when you register with the Site or when you choose to participate in various activities related to the Site.</li>
-                  <li><strong>Derivative Data:</strong> Information our servers automatically collect when you access the Site, such as your IP address, your browser type, your operating system, your access times, and the pages you have viewed directly before and after accessing the Site.</li>
+                  <li><strong>Personal Data:</strong> Personally identifiable information, such as your name, email address, and telephone number, that you voluntarily give to us when you submit an inquiry, apply for training or internship programs, or choose to participate in activities on the Site.</li>
+                  <li><strong>Derivative &amp; Technical Data:</strong> Technical information transmitted automatically when you access the Site, such as your IP address, browser type, operating system, access times, and visited page URLs.</li>
                 </ul>
+              </section>
+
+              <section>
+                <h2 className="text-2xl font-bold text-slate-900 mb-4">Cookies, Analytics &amp; Meta Pixel</h2>
+                <p className="mb-4">
+                  We organize browser storage and third-party measurement technologies into three independent categories. Optional categories remain disabled by default until you actively opt in through our cookie banner or Cookie Preferences settings:
+                </p>
+                <ul className="list-disc pl-6 space-y-3 mb-4">
+                  <li>
+                    <strong>Strictly Necessary Storage (Always Active):</strong> Essential for core site operation, security, and storing your consent choices (stored locally in your browser under <code>td_cookie_consent_v1</code>).
+                  </li>
+                  <li>
+                    <strong>Analytics Cookies (Optional — Disabled by Default):</strong> When you explicitly enable Analytics, we load Google Analytics 4 (GA4) and/or Google Tag Manager to measure site traffic and service interest. Google may receive technical request data (such as IP address, browser details, page URLs, and analytics cookies such as <code>_ga</code>) processed under Google&apos;s privacy terms.
+                  </li>
+                  <li>
+                    <strong>Marketing Cookies — Meta Pixel (Optional — Disabled by Default):</strong> When you explicitly enable Marketing cookies on eligible production domains (<code>techdefends.com</code>, <code>www.techdefends.com</code>, and <code>academy.techdefends.com</code>), we load the Meta Pixel (<code>fbevents.js</code>) to record <strong>PageView</strong> events only. We do not enable Meta Pixel automatic configuration or Advanced Matching, and we do not intentionally submit form fields, names, emails, or phone numbers to Meta Pixel. However, when Marketing cookies are enabled, Meta Platforms receives standard browser and technical identifiers (such as IP address, user-agent, visited page URL, referrer where applicable, and cookies such as <code>_fbp</code>) processed under Meta&apos;s Privacy Policy.
+                  </li>
+                </ul>
+                <p className="mb-4">
+                  <strong>Security Scanner &amp; Sensitive Route Exclusions:</strong> Optional Analytics and Meta Pixel tracking are strictly disabled on the PHP2Shell Security Check tool (<code>php2shell.techdefends.com</code> and <code>/security-check</code>), on sensitive pages such as internship application routes, and when URLs or referrers contain sensitive parameters.
+                </p>
+                <p className="mb-4">
+                  <strong>Global Privacy Control &amp; Withdrawing Consent:</strong> If your browser sends a Global Privacy Control (GPC) signal, optional Analytics and Marketing categories default to disabled. You can change or withdraw your consent at any time using the button below or the &ldquo;Cookie Preferences&rdquo; link in our footer. Withdrawing consent stops further optional tracking, attempts to expire applicable first-party cookies on our domain, and reloads the page if optional scripts were previously loaded. Because browsers restrict websites from deleting third-party cookies set on external domains (such as <code>facebook.com</code>), you can also manage or clear third-party cookies directly in your browser settings.
+                </p>
+                <button
+                  type="button"
+                  onClick={openCookiePreferences}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-brand-600 text-white text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2"
+                >
+                  <SlidersHorizontal size={16} aria-hidden="true" />
+                  <span>Manage Cookie Preferences</span>
+                </button>
               </section>
 
               <section>
@@ -58,13 +91,11 @@ const PrivacyPolicy: React.FC = () => {
                   Having accurate information about you permits us to provide you with a smooth, efficient, and customized experience. Specifically, we may use information collected about you via the Site to:
                 </p>
                 <ul className="list-disc pl-6 space-y-2">
-                  <li>Create and manage your account.</li>
-                  <li>Email you regarding your account or order.</li>
-                  <li>Fulfill and manage purchases, orders, payments, and other transactions related to the Site.</li>
-                  <li>Generate a personal profile about you to make future visits to the Site more personalized.</li>
-                  <li>Increase the efficiency and operation of the Site.</li>
-                  <li>Monitor and analyze usage and trends to improve your experience with the Site.</li>
-                  <li>Protect against fraudulent transactions, monitor against theft, and protect against criminal activity.</li>
+                  <li>Respond to your inquiries, service consultations, and training applications.</li>
+                  <li>Increase the efficiency, security, and operation of the Site.</li>
+                  <li>Monitor and analyze aggregated usage trends when you have enabled Analytics cookies.</li>
+                  <li>Measure ad campaign landing page views on eligible domains when you have enabled Marketing cookies.</li>
+                  <li>Protect against fraudulent activity and maintain website security.</li>
                 </ul>
               </section>
 
@@ -78,7 +109,7 @@ const PrivacyPolicy: React.FC = () => {
                 </p>
               </section>
             </div>
-            
+
             <div className="mt-12 pt-8 border-t border-slate-100 text-sm text-slate-400 italic text-center">
               Last updated: {new Date().toLocaleDateString()}
             </div>

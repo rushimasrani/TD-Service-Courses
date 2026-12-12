@@ -1,9 +1,11 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Mail, Phone, MapPin, Linkedin, Youtube, Instagram, ExternalLink } from 'lucide-react';
 import { COMPANY_ADDRESS, COMPANY_EMAIL, COMPANY_PHONE, SERVICES } from '../constants';
 import Logo from './Logo';
 import { isAcademyDomain, CrossDomainLink } from '../utils/domain';
+import { openCookiePreferences } from '../utils/consent';
+import { isScannerContext } from '../utils/metaPixel';
 
 const XIcon: React.FC<{ size?: number; className?: string }> = ({ size = 18, className = "" }) => (
   <svg 
@@ -20,7 +22,12 @@ const XIcon: React.FC<{ size?: number; className?: string }> = ({ size = 18, cla
 
 const Footer: React.FC = () => {
   const currentYear = new Date().getFullYear();
-  const isAcademy = isAcademyDomain();
+  const location = useLocation();
+  const isAcademy = isAcademyDomain(location.search);
+  const isScanner =
+    typeof window !== 'undefined'
+      ? isScannerContext(window.location.hostname, location.pathname, location.search)
+      : false;
 
   return (
     <footer className="bg-slate-900 text-white pt-16 pb-8 border-t border-slate-800">
@@ -125,6 +132,17 @@ const Footer: React.FC = () => {
                   <li><CrossDomainLink to="/about" targetDomain="main" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">About TechDefends</CrossDomainLink></li>
                   <li><CrossDomainLink to="/contact" targetDomain="main" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">Contact Us</CrossDomainLink></li>
                   <li><Link to="/privacy-policy" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">Privacy Policy</Link></li>
+                  {!isScanner && (
+                    <li>
+                      <button
+                        type="button"
+                        onClick={openCookiePreferences}
+                        className="text-slate-400 hover:text-brand-500 text-sm transition-colors text-left"
+                      >
+                        Cookie Preferences
+                      </button>
+                    </li>
+                  )}
                 </>
               ) : (
                 <>
@@ -136,8 +154,19 @@ const Footer: React.FC = () => {
                   <li><Link to="/resources" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">Resources</Link></li>
                   <li><Link to="/careers" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">Careers</Link></li>
                   <li><Link to="/contact" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">Contact Us</Link></li>
-                  <li><Link to="/security-check" className="text-brand-400 hover:text-brand-300 text-sm transition-colors font-semibold flex items-center gap-1.5"><span>Free Security Check</span><ExternalLink size={12} /></Link></li>
+                  <li><a href="/security-check" rel="noreferrer" className="text-brand-400 hover:text-brand-300 text-sm transition-colors font-semibold flex items-center gap-1.5"><span>Free Security Check</span><ExternalLink size={12} /></a></li>
                   <li><Link to="/privacy-policy" className="text-slate-400 hover:text-brand-500 text-sm transition-colors">Privacy Policy</Link></li>
+                  {!isScanner && (
+                    <li>
+                      <button
+                        type="button"
+                        onClick={openCookiePreferences}
+                        className="text-slate-400 hover:text-brand-500 text-sm transition-colors text-left"
+                      >
+                        Cookie Preferences
+                      </button>
+                    </li>
+                  )}
                 </>
               )}
             </ul>

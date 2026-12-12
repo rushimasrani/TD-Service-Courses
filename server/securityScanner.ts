@@ -577,7 +577,7 @@ export async function runSecurityCheck(rawUrl: string): Promise<SecurityCheckRep
     name: 'PHP2Shell (CVE-2026-109618 / CVE-2026-109619) & PHP Posture',
     status: phpAssessment.verdict === 'POTENTIALLY_AFFECTED' || phpAssessment.verdict === 'EOL_BRANCH'
       ? 'Advisory'
-      : (phpAssessment.verdict === 'PHP_DETECTED_NO_VERSION' ? 'Informational' : 'Pass'),
+      : (phpAssessment.verdict === 'PHP_DETECTED_NO_VERSION' || phpAssessment.verdict === 'UNABLE_TO_DETERMINE' ? 'Informational' : 'Pass'),
     severity: phpAssessment.verdict === 'POTENTIALLY_AFFECTED' ? 'High' : (phpAssessment.verdict === 'EOL_BRANCH' ? 'Medium' : 'Informational'),
     evidence: phpAssessment.evidence.join(' | '),
     explanation: phpAssessment.explanation,

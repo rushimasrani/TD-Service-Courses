@@ -147,6 +147,9 @@ export interface PhpAssessmentResult {
  */
 export function isPhp2ShellExposureIdentified(assessment: PhpAssessmentResult | null | undefined): boolean {
   if (!assessment) return false;
+  if (typeof assessment.hasExposureSignal === 'boolean') {
+    return assessment.hasExposureSignal;
+  }
   return assessment.verdict === 'POTENTIALLY_AFFECTED';
 }
 
@@ -156,6 +159,8 @@ export function isPhp2ShellExposureIdentified(assessment: PhpAssessmentResult | 
  * 2. Other PHP-related findings and advisory information
  * 3. Security response headers (CSP, HSTS, XFO, XCTO, Referrer-Policy)
  * 4. General website security observations (TLS & Encryption, server disclosure, etc.)
+ *
+ * Preserves relative input order (stable sort) when two findings share equal priority.
  */
 export function sortSecurityFindings<T extends { id: string; category: string; name: string; evidence: string; status: string }>(
   findings: T[],
@@ -172,7 +177,7 @@ export function sortSecurityFindings<T extends { id: string; category: string; n
     const isPhp2Shell = f.id === 'php2shell-exposure-check' || f.name.toLowerCase().includes('php2shell');
     const isPhpRelated = f.category === 'PHP & Advisory Heuristics' ||
       f.name.toLowerCase().includes('php') ||
-      (f.id === 'tech-powered-by-header' && /php/i.test(f.evidence));
+      ((f.id === 'tech-powered-by-header' || f.id === 'tech-server-header') && /php/i.test(f.evidence));
 
     if (isPhpApplicable) {
       if (isPhp2Shell) return 1;
@@ -213,7 +218,7 @@ export function sortSecurityFindings<T extends { id: string; category: string; n
       if (subA !== subB) return subA - subB;
     }
 
-    return a.id.localeCompare(b.id);
+    return 0;
   });
 }
 
@@ -241,7 +246,8 @@ export function evaluatePhpExposure(
         'Passive scanning cannot confirm technology stacks when headers and default cookies are stripped.',
         'Absence of public evidence does not guarantee PHP is not running in backend microservices.'
       ],
-      advisoryDatasetTimestamp: datasetTimestamp
+      advisoryDatasetTimestamp: datasetTimestamp,
+      hasExposureSignal: false
     };
   }
 
@@ -260,7 +266,8 @@ export function evaluatePhpExposure(
         'Cannot determine exact patch level without server-side terminal or package manager access.',
         'Suppressing version numbers is good security practice and prevents passive fingerprinting.'
       ],
-      advisoryDatasetTimestamp: datasetTimestamp
+      advisoryDatasetTimestamp: datasetTimestamp,
+      hasExposureSignal: false
     };
   }
 
@@ -277,7 +284,8 @@ export function evaluatePhpExposure(
       relevantAdvisories: [],
       remediationAdvice: 'Inspect the server configuration and verify the installed PHP package directly.',
       knownLimitations: ['Non-standard or custom vendor version formatting.'],
-      advisoryDatasetTimestamp: datasetTimestamp
+      advisoryDatasetTimestamp: datasetTimestamp,
+      hasExposureSignal: false
     };
   }
 
@@ -299,7 +307,8 @@ export function evaluatePhpExposure(
         'Enterprise Linux distributions may backport critical fixes into legacy releases without altering the upstream version number.',
         'Header spoofing or reverse proxy header rewriting may display inaccurate version strings.'
       ],
-      advisoryDatasetTimestamp: datasetTimestamp
+      advisoryDatasetTimestamp: datasetTimestamp,
+      hasExposureSignal: false
     };
   }
 
@@ -333,7 +342,8 @@ export function evaluatePhpExposure(
           'Vendor-backported patches cannot be distinguished from unpatched packages using public HTTP headers alone.',
           'HTTP headers may be modified or cached by intermediaries (CDNs, load balancers, proxies).'
         ],
-        advisoryDatasetTimestamp: datasetTimestamp
+        advisoryDatasetTimestamp: datasetTimestamp,
+        hasExposureSignal: true
       };
     } else {
       return {
@@ -352,7 +362,8 @@ export function evaluatePhpExposure(
           'Header presence only confirms the banner string, not internal configuration or third-party extensions.',
           'Local exploitation or extension-specific vulnerabilities may still exist.'
         ],
-        advisoryDatasetTimestamp: datasetTimestamp
+        advisoryDatasetTimestamp: datasetTimestamp,
+        hasExposureSignal: false
       };
     }
   }
@@ -368,6 +379,7 @@ export function evaluatePhpExposure(
     relevantAdvisories: [],
     remediationAdvice: 'Ensure expose_php is disabled in php.ini to minimize technological footprint.',
     knownLimitations: ['Passive header evaluation only.'],
-    advisoryDatasetTimestamp: datasetTimestamp
+    advisoryDatasetTimestamp: datasetTimestamp,
+    hasExposureSignal: false
   };
 }

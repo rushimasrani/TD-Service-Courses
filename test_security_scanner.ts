@@ -98,9 +98,16 @@ assert(
 );
 
 // Test 8: Stable result ordering is maintained when multiple findings have equal priority
+const equalPriorityFindings = [
+  { id: 'z-general-check', category: 'HTTP Configuration', name: 'Z General Check', status: 'Informational', evidence: 'Z' },
+  { id: 'a-general-check', category: 'HTTP Configuration', name: 'A General Check', status: 'Informational', evidence: 'A' },
+  { id: 'm-general-check', category: 'HTTP Configuration', name: 'M General Check', status: 'Informational', evidence: 'M' }
+];
+const sortedEqualPriority = sortSecurityFindings(equalPriorityFindings, mockAssessmentAffected);
+const preservesRelativeOrder = JSON.stringify(sortedEqualPriority.map(f => f.id)) === JSON.stringify(['z-general-check', 'a-general-check', 'm-general-check']);
 const sortedAgain = sortSecurityFindings(mockSampleFindings, mockAssessmentAffected);
-const stableOrder = JSON.stringify(sortedAffected.map(f => f.id)) === JSON.stringify(sortedAgain.map(f => f.id));
-assert(stableOrder, '8. Stable deterministic result ordering maintained across multiple executions');
+const deterministicOrder = JSON.stringify(sortedAffected.map(f => f.id)) === JSON.stringify(sortedAgain.map(f => f.id));
+assert(preservesRelativeOrder && deterministicOrder, '8. Stable deterministic result ordering maintained when multiple findings share equal priority');
 
 
 // =========================================================================
@@ -110,25 +117,34 @@ assert(stableOrder, '8. Stable deterministic result ordering maintained across m
 // Test 9: An applicable PHP2Shell finding displays the assessment card
 const test9Assessment = evaluatePhpExposure('8.2.14');
 assert(
-  test9Assessment.verdict === 'POTENTIALLY_AFFECTED' && isPhp2ShellExposureIdentified(test9Assessment) === true,
+  test9Assessment.verdict === 'POTENTIALLY_AFFECTED' &&
+  test9Assessment.hasExposureSignal === true &&
+  isPhp2ShellExposureIdentified(test9Assessment) === true,
   '9. Applicable PHP2Shell finding (e.g. PHP 8.2.14) qualifies to display assessment card'
 );
 
 // Test 10: Security-header-only findings do not display the assessment card
 const test10Assessment = evaluatePhpExposure(null, []); // No PHP indicators
 assert(
-  test10Assessment.verdict === 'NO_PHP_INDICATORS' && isPhp2ShellExposureIdentified(test10Assessment) === false,
+  test10Assessment.verdict === 'NO_PHP_INDICATORS' &&
+  test10Assessment.hasExposureSignal === false &&
+  isPhp2ShellExposureIdentified(test10Assessment) === false,
   '10. Security-header-only findings (no PHP indicators) do not display the assessment card'
 );
 
 // Test 11: PHP detected without sufficient PHP2Shell evidence does not incorrectly display a confirmed-detection card
 const test11AssessmentHiddenVersion = evaluatePhpExposure(null, ['Set-Cookie: PHPSESSID=12345']);
 const test11AssessmentEol = evaluatePhpExposure('7.4.33');
+const test11AssessmentPatched = evaluatePhpExposure('8.3.36');
+const test11AssessmentUnable = evaluatePhpExposure('custom-non-semver');
 assert(
   test11AssessmentHiddenVersion.verdict === 'PHP_DETECTED_NO_VERSION' &&
+  test11AssessmentHiddenVersion.hasExposureSignal === false &&
   isPhp2ShellExposureIdentified(test11AssessmentHiddenVersion) === false &&
-  isPhp2ShellExposureIdentified(test11AssessmentEol) === false,
-  '11. PHP detected without sufficient PHP2Shell evidence (hidden version or EOL) does not display detection card'
+  isPhp2ShellExposureIdentified(test11AssessmentEol) === false &&
+  isPhp2ShellExposureIdentified(test11AssessmentPatched) === false &&
+  isPhp2ShellExposureIdentified(test11AssessmentUnable) === false,
+  '11. PHP detected without sufficient PHP2Shell evidence (hidden version, EOL, patched, or inconclusive) does not display detection card'
 );
 
 // Test 12: An unknown or failed scan does not display stale assessment results

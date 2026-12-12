@@ -23,7 +23,7 @@ import {
   RefreshCw,
   Cpu
 } from 'lucide-react';
-import { SecurityCheckReport, SecurityFinding } from '../server/securityScanner';
+import type { SecurityCheckReport, SecurityFinding } from '../server/securityScanner';
 import { isScannerDomain, getMainSiteUrl } from '../utils/domain';
 import { isPhp2ShellExposureIdentified, sortSecurityFindings } from '../data/phpAdvisories';
 
@@ -64,6 +64,7 @@ export const SecurityCheck: React.FC = () => {
 
     setError(null);
     setReport(null); // Clear previous scan report immediately to prevent stale findings
+    setSelectedCategory('All');
     setIsLoading(true);
     setScanStepIndex(0);
 
@@ -89,7 +90,7 @@ export const SecurityCheck: React.FC = () => {
         throw new Error(data.error || 'Security check failed. Please check the URL and try again.');
       }
 
-      const sorted = sortSecurityFindings(data.report.findings, data.report.phpAssessment);
+      const sorted = sortSecurityFindings<SecurityFinding>(data.report.findings, data.report.phpAssessment);
       setReport({ ...data.report, findings: sorted });
 
       // Auto expand top 2 findings
@@ -107,7 +108,7 @@ export const SecurityCheck: React.FC = () => {
     }
   };
 
-  const findingsList = report ? sortSecurityFindings(report.findings, report.phpAssessment) : [];
+  const findingsList: SecurityFinding[] = report ? sortSecurityFindings<SecurityFinding>(report.findings, report.phpAssessment) : [];
   const filteredFindings = findingsList.filter(f => {
     if (selectedCategory === 'All') return true;
     if (selectedCategory === 'Advisories & Attention') return f.status === 'Advisory' || f.status === 'Attention';
@@ -118,7 +119,7 @@ export const SecurityCheck: React.FC = () => {
   });
 
   return (
-    <div className="bg-slate-50 min-h-screen pt-32 sm:pt-36 pb-20 selection:bg-brand-600 selection:text-white">
+    <div className="bg-slate-50 min-h-screen pt-32 sm:pt-36 pb-20 overflow-x-hidden selection:bg-brand-600 selection:text-white">
       <Helmet>
         <title>{isScanner ? 'PHP2Shell Security Check | Public Website Posture Scanner | TechDefends' : 'TechDefends Security Check | Evidence-Based Website Posture Scanner'}</title>
         <meta 
@@ -135,6 +136,7 @@ export const SecurityCheck: React.FC = () => {
           <nav aria-label="Breadcrumb" className="flex items-center gap-2">
             <a 
               href={getMainSiteUrl('/')} 
+              rel="noreferrer"
               className="text-slate-600 hover:text-brand-600 font-medium flex items-center gap-1 transition-colors"
             >
               <span>TechDefends Corporate</span>
@@ -148,6 +150,7 @@ export const SecurityCheck: React.FC = () => {
 
           <a
             href={getMainSiteUrl('/')}
+            rel="noreferrer"
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-brand-600 bg-white px-3 py-1.5 rounded-lg border border-slate-200 hover:border-slate-300 shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-brand-500"
             aria-label="Return to TechDefends main corporate website"
           >
@@ -290,7 +293,7 @@ export const SecurityCheck: React.FC = () => {
                     <span>Print Report</span>
                   </button>
                   <button
-                    onClick={() => { setReport(null); setUrlInput(''); }}
+                    onClick={() => { setReport(null); setUrlInput(''); setSelectedCategory('All'); }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors shadow-sm"
                   >
                     <RefreshCw size={14} />
@@ -545,7 +548,7 @@ export const SecurityCheck: React.FC = () => {
                 {report.disclaimer}
               </p>
               <p className="leading-relaxed text-slate-500">
-                TechDefends Security Check is designed for baseline visibility and hygiene assessment. For comprehensive penetration testing, vulnerability assessment, and source code auditing, explore our <a href="/services/vapt" className="text-brand-600 font-semibold underline">Vulnerability Assessment & Penetration Testing (VAPT) services</a>.
+                TechDefends Security Check is designed for baseline visibility and hygiene assessment. For comprehensive penetration testing, vulnerability assessment, and source code auditing, explore our <a href="/services/vapt" rel="noreferrer" className="text-brand-600 font-semibold underline">Vulnerability Assessment & Penetration Testing (VAPT) services</a>.
               </p>
             </div>
 
