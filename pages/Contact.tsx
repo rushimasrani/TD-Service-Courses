@@ -3,6 +3,11 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Mail, Phone, MapPin, Send, CheckCircle, ChevronUp, AlertCircle, ShieldCheck } from 'lucide-react';
 import { COMPANY_ADDRESS, COMPANY_EMAIL, COMPANY_PHONE, SERVICES } from '../constants';
 import { trackEvent } from '../utils/analytics';
+import {
+  generateMetaEventId,
+  trackMetaConfirmedConversion,
+  trackMetaContactAction,
+} from '../utils/metaPixel';
 import { Reveal } from '../components/Reveal';
 import { SmartCaptcha, SmartCaptchaHandle } from '../components/SmartCaptcha';
 
@@ -24,6 +29,7 @@ const Contact: React.FC = () => {
   const [isSuccess, setIsSuccess] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const captchaRef = useRef<SmartCaptchaHandle>(null);
+  const submissionIdempotencyKeyRef = useRef<string | null>(null);
   
   // UI State
   const [showScrollTop, setShowScrollTop] = useState(false);
@@ -102,6 +108,7 @@ const Contact: React.FC = () => {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
+    submissionIdempotencyKeyRef.current = null;
     setFormData(prev => ({ ...prev, [name]: value }));
     
     if (touched[name]) {
@@ -143,12 +150,17 @@ const Contact: React.FC = () => {
       setIsSubmitting(true);
       
       try {
+        if (!submissionIdempotencyKeyRef.current) {
+          submissionIdempotencyKeyRef.current = generateMetaEventId('pv').replace('td_pv_', 'td_inq_');
+        }
         // Use AJAX submission to avoid redirection
         const response = await fetch('/api/inquiry', {
           method: "POST",
+          credentials: 'same-origin',
           headers: { 
             'Content-Type': 'application/json',
-            'Accept': 'application/json'
+            'Accept': 'application/json',
+            'Idempotency-Key': submissionIdempotencyKeyRef.current,
           },
           body: JSON.stringify({
             name: formData.fullName,
@@ -166,11 +178,13 @@ const Contact: React.FC = () => {
         });
 
         if (response.ok) {
+          const responseData = await response.json().catch(() => null);
+          submissionIdempotencyKeyRef.current = null;
           // Success Animation State
           setIsSubmitting(false);
           setIsSuccess(true);
           
-          // Track Event
+          // Track Event (GA4 / GTM when Analytics consent granted)
           trackEvent('generate_lead', {
             page_path: location.pathname,
             utm_source,
@@ -181,6 +195,19 @@ const Contact: React.FC = () => {
             reason: formData.reason,
             service: formData.service
           });
+
+          // Track Meta Browser Lead ONLY after confirmed backend acceptance with matching server event_id
+          if (
+            responseData?.success &&
+            responseData?.metaTracking?.eligible &&
+            typeof responseData?.metaTracking?.eventId === 'string'
+          ) {
+            trackMetaConfirmedConversion('Lead', responseData.metaTracking.eventId, {
+              pathname: location.pathname,
+              search: location.search,
+              hash: location.hash,
+            });
+          }
           
           // Delay actual transition to show success state on button
           setTimeout(() => {
@@ -308,7 +335,18 @@ const Contact: React.FC = () => {
                 <p className="text-slate-600 text-sm mb-4">
                   For active cyber attacks or data breaches, call our emergency hotline immediately.
                 </p>
-                <a href={`tel:${COMPANY_PHONE}`} onClick={() => trackEvent('phone_click')} className="inline-flex items-center text-brand-600 font-bold hover:underline hover:text-brand-700 transition-colors">
+                <a
+                  href={`tel:${COMPANY_PHONE}`}
+                  onClick={() => {
+                    trackEvent('phone_click');
+                    trackMetaContactAction('phone', {
+                      pathname: location.pathname,
+                      search: location.search,
+                      hash: location.hash,
+                    });
+                  }}
+                  className="inline-flex items-center text-brand-600 font-bold hover:underline hover:text-brand-700 transition-colors"
+                >
                   Call Emergency Line <Phone size={16} className="ml-2" aria-hidden="true" />
                 </a>
               </div>

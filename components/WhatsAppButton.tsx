@@ -1,6 +1,7 @@
 import React from 'react';
 import { useLocation } from 'react-router-dom';
 import { trackEvent } from '../utils/analytics';
+import { trackMetaContactAction } from '../utils/metaPixel';
 import { COMPANY_PHONE } from '../constants'; // Using standard phone variable, or set explicitly
 
 const WhatsAppButton: React.FC = () => {
@@ -23,6 +24,12 @@ const WhatsAppButton: React.FC = () => {
     trackEvent('whatsapp_click', {
       page_path: location.pathname,
       message_intent: getMessage()
+    });
+    // Privacy-safe Meta Contact action (never sends phone number, href, or prefilled message)
+    trackMetaContactAction('whatsapp', {
+      pathname: location.pathname,
+      search: location.search,
+      hash: location.hash,
     });
   };
 

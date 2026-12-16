@@ -1,14 +1,18 @@
 /**
- * TechDefends Granular Cookie Consent Store
+ * TechDefends Granular Cookie Consent Store + Server Consent Receipt Synchronization
  *
  * Implements strict fail-closed opt-in consent with three independent categories:
  * - Strictly Necessary (always enabled, immutable)
  * - Analytics (disabled by default — governs GA4 / GTM)
- * - Marketing (disabled by default — governs Meta Pixel)
+ * - Marketing (disabled by default — governs Meta Pixel & Meta Conversions API)
  *
- * Respects Global Privacy Control (GPC), validates stored JSON defensively,
- * falls back to in-memory session storage if localStorage is unavailable,
- * and supports safe first-party cookie cleanup on withdrawal.
+ * Server-verifiable Marketing consent synchronization:
+ * - Browser consent state alone is not trusted by the backend.
+ * - Explicit Marketing opt-in/withdrawal syncs with same-origin `/api/consent/preferences`,
+ *   which issues or revokes a host-only HttpOnly HMAC-signed cookie (`td_marketing_consent_v1`).
+ * - Returning visitors verify their server receipt via `GET /api/consent/status` before
+ *   any Meta Browser Pixel or CAPI event can fire (fail closed).
+ * - Global Privacy Control (GPC) always overrides Marketing and Analytics tracking.
  */
 
 export const CONSENT_STORAGE_KEY = 'td_cookie_consent_v1';
@@ -16,6 +20,7 @@ export const CONSENT_SCHEMA_VERSION = 1;
 
 export type ConsentStatus = 'undecided' | 'decided';
 export type ConsentSource = 'default' | 'banner' | 'preferences' | 'gpc';
+export type ServerConsentSyncStatus = 'unverified' | 'checking' | 'verified';
 
 export interface ConsentPreferences {
   version: number;
@@ -42,10 +47,26 @@ export interface ConsentEnvironment {
 
 type ConsentListener = (prefs: ConsentPreferences) => void;
 type ModalListener = () => void;
+type ServerSyncListener = (status: ServerConsentSyncStatus) => void;
 
 let memoryFallbackConsent: ConsentPreferences | null = null;
+let serverMarketingConsentStatus: ServerConsentSyncStatus = 'unverified';
+let serverSyncGeneration = 0;
+
 const consentListeners = new Set<ConsentListener>();
 const modalListeners = new Set<ModalListener>();
+const serverSyncListeners = new Set<ServerSyncListener>();
+
+function notifyServerSyncListeners(next: ServerConsentSyncStatus): void {
+  serverMarketingConsentStatus = next;
+  serverSyncListeners.forEach((listener) => {
+    try {
+      listener(next);
+    } catch {
+      // Never let a subscriber error break consent synchronization
+    }
+  });
+}
 
 /**
  * Returns true if the browser advertises Global Privacy Control (GPC).
@@ -60,6 +81,32 @@ export function isGlobalPrivacyControlEnabled(
         ? (navigator as Navigator & { globalPrivacyControl?: boolean })
         : null;
   return Boolean(targetNav && targetNav.globalPrivacyControl === true);
+}
+
+/**
+ * Returns current server-verifiable Marketing consent receipt status.
+ * Fails closed (`unverified`) whenever GPC is active.
+ */
+export function getServerMarketingConsentStatus(): ServerConsentSyncStatus {
+  if (isGlobalPrivacyControlEnabled()) {
+    return 'unverified';
+  }
+  return serverMarketingConsentStatus;
+}
+
+/**
+ * Returns true ONLY when the server has verified/issued an active host-only signed
+ * Marketing consent receipt AND Global Privacy Control is not enabled.
+ */
+export function isServerMarketingConsentVerified(): boolean {
+  return getServerMarketingConsentStatus() === 'verified';
+}
+
+export function subscribeServerConsentSync(listener: ServerSyncListener): () => void {
+  serverSyncListeners.add(listener);
+  return () => {
+    serverSyncListeners.delete(listener);
+  };
 }
 
 /**
@@ -191,6 +238,137 @@ export function getConsentPreferences(env?: ConsentEnvironment): ConsentPreferen
 }
 
 /**
+ * Synchronizes the user's explicit consent preference with the same-origin backend
+ * (`POST /api/consent/preferences`) to issue or immediately revoke the host-only
+ * HttpOnly HMAC-signed Marketing consent receipt.
+ */
+export async function syncConsentPreferencesWithServer(
+  prefs: Pick<ConsentPreferences, 'analytics' | 'marketing' | 'source'>,
+  options?: { fetchImpl?: typeof fetch }
+): Promise<boolean> {
+  const activeFetch = options?.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+  const gpc = isGlobalPrivacyControlEnabled();
+  const gen = ++serverSyncGeneration;
+
+  // Immediately invalidate server verification before network roundtrip on withdrawal or GPC
+  if (gpc || prefs.marketing !== true) {
+    notifyServerSyncListeners('unverified');
+  } else {
+    notifyServerSyncListeners('checking');
+  }
+
+  if (!activeFetch || typeof window === 'undefined') {
+    notifyServerSyncListeners('unverified');
+    return false;
+  }
+
+  const sourcePayload = prefs.source === 'banner' ? 'banner' : 'preferences';
+
+  try {
+    const response = await activeFetch('/api/consent/preferences', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: prefs.marketing !== true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        analytics: Boolean(prefs.analytics && !gpc),
+        marketing: Boolean(prefs.marketing && !gpc),
+        source: sourcePayload,
+      }),
+    });
+
+    if (gen !== serverSyncGeneration) {
+      return false;
+    }
+
+    if (!response.ok) {
+      notifyServerSyncListeners('unverified');
+      return false;
+    }
+
+    const data = (await response.json().catch(() => null)) as
+      | { ok?: boolean; serverConsentVerified?: boolean; marketing?: boolean; gpcActive?: boolean }
+      | null;
+
+    const verified = Boolean(
+      !gpc &&
+        prefs.marketing === true &&
+        data?.ok === true &&
+        data?.serverConsentVerified === true &&
+        data?.marketing === true &&
+        data?.gpcActive !== true
+    );
+
+    notifyServerSyncListeners(verified ? 'verified' : 'unverified');
+    return verified;
+  } catch {
+    if (gen === serverSyncGeneration) {
+      notifyServerSyncListeners('unverified');
+    }
+    return false;
+  }
+}
+
+/**
+ * Queries `GET /api/consent/status` on app boot for returning visitors who already saved
+ * Marketing consent locally, verifying that a valid host-only HttpOnly server receipt exists.
+ * Never auto-mints a receipt from localStorage (fails closed if receipt is missing/expired).
+ */
+export async function refreshServerConsentStatus(
+  options?: { fetchImpl?: typeof fetch }
+): Promise<boolean> {
+  const activeFetch = options?.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+  const gpc = isGlobalPrivacyControlEnabled();
+  const gen = ++serverSyncGeneration;
+
+  if (gpc) {
+    notifyServerSyncListeners('unverified');
+    return false;
+  }
+
+  if (!activeFetch || typeof window === 'undefined') {
+    notifyServerSyncListeners('unverified');
+    return false;
+  }
+
+  notifyServerSyncListeners('checking');
+
+  try {
+    const response = await activeFetch('/api/consent/status', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+
+    if (gen !== serverSyncGeneration) {
+      return false;
+    }
+
+    if (!response.ok) {
+      notifyServerSyncListeners('unverified');
+      return false;
+    }
+
+    const data = (await response.json().catch(() => null)) as
+      | { serverConsentVerified?: boolean; marketing?: boolean; gpcActive?: boolean }
+      | null;
+
+    const verified = Boolean(
+      data?.serverConsentVerified === true &&
+        data?.marketing === true &&
+        data?.gpcActive !== true
+    );
+    notifyServerSyncListeners(verified ? 'verified' : 'unverified');
+    return verified;
+  } catch {
+    if (gen === serverSyncGeneration) {
+      notifyServerSyncListeners('unverified');
+    }
+    return false;
+  }
+}
+
+/**
  * Persists explicit user consent preferences and notifies all listeners.
  * Never silently overrides an active Global Privacy Control (GPC) browser signal.
  */
@@ -212,6 +390,12 @@ export function saveConsentPreferences(
       };
 
   memoryFallbackConsent = next;
+
+  // Immediately clear server verification state on withdrawal/GPC so no Meta event can fire
+  if (gpc || !next.marketing) {
+    serverSyncGeneration += 1;
+    notifyServerSyncListeners('unverified');
+  }
 
   const storage = getSafeStorage(env);
   if (storage && !gpc) {
@@ -362,8 +546,17 @@ export function clearFirstPartyAnalyticsCookies(env?: {
 }
 
 /**
+ * Test helper: sets server consent verification status explicitly.
+ */
+export function __setServerMarketingConsentVerifiedForTests(verified: boolean): void {
+  serverMarketingConsentStatus = verified ? 'verified' : 'unverified';
+}
+
+/**
  * Resets in-memory consent cache (for isolated automated tests).
  */
 export function __resetConsentMemoryForTests(): void {
   memoryFallbackConsent = null;
+  serverMarketingConsentStatus = 'unverified';
+  serverSyncGeneration = 0;
 }

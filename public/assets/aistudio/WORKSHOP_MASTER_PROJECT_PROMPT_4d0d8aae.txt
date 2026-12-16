@@ -1,0 +1,986 @@
+# MASTER PROJECT PROMPT
+
+# TechDefends Academy — Workshop Management System (TD-WMS)
+
+## 1. Your Role
+
+Act as a senior enterprise software architect, full-stack engineer, database architect, UI/UX designer, application security engineer, DevOps engineer, and quality assurance specialist.
+
+We are extending the existing TechDefends Academy production application with a secure, scalable, permanent Workshop Management System.
+
+This must be a production-grade system, not a demonstration application, static mockup, or temporary registration form.
+
+The system must allow authorized TechDefends Academy employees to create, publish, manage, and archive workshops without requiring further source-code changes or deployments for each new workshop.
+
+## 2. Existing Project Context
+
+- Organization: TechDefends
+- Division: TechDefends Academy
+- Project repository: TD-Service-Courses
+- GitHub target branch: main
+- Corporate website: https://techdefends.com/
+- WWW website: https://www.techdefends.com/
+- Academy website: https://academy.techdefends.com/
+- Security scanner: https://php2shell.techdefends.com/
+- Frontend: Existing React 18, Vite 6, TypeScript
+- Backend: Existing Express.js application
+- Hosting: Existing AWS EC2 infrastructure
+- Reverse proxy: Existing custom Nginx configuration
+- Deployment: Existing manual GitHub-to-AWS workflow
+
+Inspect the actual repository before confirming any technology, folder structure, database, authentication, or infrastructure assumption.
+
+The Academy and corporate websites currently use a shared application build with hostname-aware routing.
+
+Do not create a separate application, repository, or production deployment without approval.
+
+## 3. Business Objectives
+
+TechDefends Academy organizes a minimum of two workshops per month for students, freshers, and working professionals.
+
+The new platform must provide:
+
+- A dedicated Academy workshop portal.
+- Individual workshop landing pages.
+- Dynamic workshop-specific registration forms.
+- Independent registration datasets for each workshop.
+- Automatic server-side Excel workbook generation.
+- Authenticated Excel downloads.
+- Secure administrative management.
+- Workshop publication and lifecycle management.
+- Email confirmation.
+- Manual attendance management.
+- Future extensibility for seminars, webinars, bootcamps, university events, and CTF competitions.
+
+The system must eliminate the need to create a separate hardcoded page or form for every new workshop.
+
+## 4. Finalized Business Requirements
+
+The following requirements are approved:
+
+1. Free and paid workshops.
+2. Payment gateway integration deferred to a future phase.
+3. Multiple admin roles with server-side RBAC.
+4. Website and email registration confirmation.
+5. Online, offline, and hybrid delivery modes.
+6. Configurable seat availability per workshop.
+7. Standard registration fields plus custom questions.
+8. Automatic private server-side Excel storage and manual download.
+9. Manual attendance management.
+10. Certificate management excluded from the initial version.
+11. No participant account or login required.
+12. Draft, preview, and publish workflow.
+
+Paid workshops should support pending payment status and authorized manual payment verification as a proposed interim workflow.
+
+Do not implement a payment gateway, automated UPI integration, payment card collection, or payment API.
+
+Do not implement certificate generation or participant account systems.
+
+## 5. Public Academy Workshop Portal
+
+Add a Workshops navigation item to the existing Academy desktop and mobile navigation.
+
+Preserve the existing corporate navigation, Academy navigation structure, original TechDefends branding, logo, and responsive behavior.
+
+Proposed public routes:
+
+- /workshops
+- /workshops/:slug
+- /workshops/:slug/register
+- /workshops/:slug/confirmation
+
+The workshop portal must be available on the Academy hostname.
+
+Do not expose the workshop admin portal or workshop registration APIs through unintended hostnames.
+
+Use existing hostname-aware routing conventions and enforce sensitive hostname restrictions on the backend where applicable.
+
+### Workshop Listing Page
+
+Create a premium, responsive workshop listing experience with:
+
+- Upcoming workshops.
+- Ongoing workshops.
+- Completed and past workshops.
+- Category filtering.
+- Search where useful.
+- Registration availability.
+- Free or paid pricing.
+- Date and time.
+- Delivery mode.
+- Workshop poster.
+- Dedicated workshop details CTA.
+- Empty, loading, and error states.
+
+Do not hardcode workshop cards or fictional production workshops.
+
+All published workshop content must come from persistent backend data.
+
+### Individual Workshop Page
+
+Each workshop must have a stable unique slug and a dedicated public page containing configurable:
+
+- Title and tagline.
+- Poster and cover image.
+- Short and detailed description.
+- Category.
+- Trainer information.
+- Learning outcomes.
+- Agenda.
+- Prerequisites.
+- Target audience.
+- Event start and end date/time.
+- Timezone.
+- Online/offline/hybrid mode.
+- Public venue or platform information.
+- Pricing.
+- Seat availability.
+- Registration opening and closing times.
+- FAQs.
+- Registration CTA.
+
+Do not expose private online meeting links, access credentials, participant data, or internal notes through public APIs.
+
+## 6. Workshop Lifecycle
+
+Maintain separate states for publication, registration availability, and event lifecycle.
+
+Publication states:
+
+- Draft.
+- Published.
+- Archived.
+
+Registration availability:
+
+- Scheduled.
+- Open.
+- Closed.
+- Full.
+
+Event lifecycle:
+
+- Upcoming.
+- Ongoing.
+- Completed.
+- Cancelled.
+
+Enforce registration deadlines and capacity on the server, not only in the frontend.
+
+Store timestamps in UTC and display them in Asia/Kolkata by default.
+
+Support configurable unlimited or limited capacity.
+
+Handle event cancellation without silently deleting existing registration records.
+
+## 7. Dynamic Registration Form Engine
+
+Build a reusable workshop registration form engine.
+
+Each workshop must have its own form configuration and independent registration dataset.
+
+Standard fields:
+
+- Full name.
+- Email address.
+- Mobile number.
+- Participant category.
+- College, university, or organization.
+- Degree, course, or designation.
+- City.
+- Self-reported registration source.
+- Privacy acknowledgement.
+- Optional future marketing communication consent.
+
+Support conditional fields for students, freshers, and working professionals.
+
+Custom question types:
+
+- Short text.
+- Long text.
+- Dropdown.
+- Radio selection.
+- Multiple-selection checkboxes.
+- Number.
+- Yes/No.
+
+Each custom question must support:
+
+- Stable internal field ID.
+- Label.
+- Required or optional status.
+- Options where applicable.
+- Display order.
+- Server-side validation rules.
+
+Implement form versioning so modifications to a published form do not corrupt or reinterpret previously submitted answers.
+
+Do not support arbitrary executable validation code or unsafe HTML in custom questions.
+
+Participant file uploads are excluded from the initial version.
+
+## 8. Registration Business Logic
+
+Registration must be processed by the backend.
+
+Required controls:
+
+- Server-side input validation.
+- Email normalization.
+- Phone normalization.
+- Workshop existence and publication validation.
+- Registration opening and closing validation.
+- Duplicate registration prevention.
+- Transactional seat allocation.
+- Idempotency protection against repeated submissions.
+- Rate limiting.
+- Spam prevention.
+- Safe error handling.
+
+The same participant must be able to register for different workshops.
+
+Prevent duplicate registrations within the same workshop using approved normalized identity rules and database constraints.
+
+Use database transactions or equivalent reliable concurrency controls to prevent seat overbooking.
+
+Generate a unique registration reference number.
+
+Do not expose sequential database IDs or sensitive registration data in public confirmation URLs.
+
+Use a short-lived, opaque confirmation mechanism where necessary.
+
+Free workshop registrations may be confirmed immediately after successful validation and seat allocation.
+
+Paid workshop registrations must remain payment pending until authorized manual verification.
+
+Implement configurable expiration of unpaid seat holds and safe capacity release.
+
+Do not claim a paid registration is confirmed before payment verification.
+
+## 9. Persistent Database Architecture
+
+PostgreSQL is the proposed primary database.
+
+First inspect whether the existing project already has a suitable persistent database and migration framework.
+
+Do not introduce a second database or install database software without approval.
+
+Proposed entities:
+
+- admin_users
+- roles
+- permissions
+- role_permissions
+- admin_sessions
+- workshops
+- workshop_sessions
+- workshop_trainers
+- workshop_form_versions
+- workshop_form_fields
+- workshop_registrations
+- registration_answers
+- registration_payments
+- workshop_attendance
+- workshop_exports
+- email_jobs
+- audit_logs
+
+Include:
+
+- Primary and foreign keys.
+- Unique constraints.
+- Appropriate indexes.
+- Referential integrity.
+- Created and updated timestamps.
+- Workshop-specific duplicate prevention.
+- Transactional capacity enforcement.
+- Form version references.
+- Payment and registration state transitions.
+- Safe deletion and retention policies.
+
+Use UUIDs or equivalent secure internal identifiers.
+
+Use integer minor currency units for monetary values.
+
+Do not store monetary amounts as floating-point values.
+
+Do not use Excel, JSON files, browser localStorage, or in-memory arrays as the primary registration database.
+
+Prepare reversible or safely recoverable database migrations.
+
+Never execute destructive migrations against production data without explicit approval and a verified backup.
+
+## 10. Automatic Workshop-Wise Excel Generation
+
+Every workshop must have its own independent Excel workbook.
+
+Example:
+
+/var/lib/techdefends/workshops/exports/2026/TD-WS-2026-001/registrations.xlsx
+
+/var/lib/techdefends/workshops/exports/2026/TD-WS-2026-002/registrations.xlsx
+
+The final path must be confirmed during infrastructure review.
+
+Excel workbooks must be stored outside the public website root and outside the application deployment directory.
+
+PostgreSQL must remain the source of truth.
+
+Excel generation requirements:
+
+- Queue workbook regeneration after committed registration changes.
+- Use persistent jobs and retry handling.
+- Read the latest committed workshop-specific records.
+- Serialize or safely coordinate concurrent export generation.
+- Generate temporary files before atomic replacement.
+- Prevent stale jobs from overwriting newer exports.
+- Preserve registrations if Excel generation fails.
+- Track export generation status.
+- Allow authorized manual regeneration.
+- Allow authenticated manual download.
+- Prevent path traversal.
+- Prevent spreadsheet formula injection.
+- Do not expose direct public file URLs.
+
+Evaluate ExcelJS or an equivalent maintained library.
+
+Do not install a new dependency until the implementation plan is approved.
+
+Each workbook should include:
+
+1. Registrations sheet.
+2. Workshop summary sheet.
+3. Attendance sheet.
+4. Payment information sheet where applicable.
+
+Registration sheets must include approved standard fields and custom question answers.
+
+Use readable column widths, filters, frozen headers, consistent date formatting, and professional TechDefends branding.
+
+Do not include passwords, session tokens, private infrastructure details, or unnecessary sensitive data.
+
+## 11. Admin Portal
+
+Proposed routes:
+
+- /admin/login
+- /admin/dashboard
+- /admin/workshops
+- /admin/workshops/create
+- /admin/workshops/:id/edit
+- /admin/workshops/:id/registrations
+- /admin/workshops/:id/attendance
+- /admin/users
+- /admin/audit-logs
+
+Create a secure, responsive, premium admin portal.
+
+The portal must support:
+
+- Dashboard statistics.
+- Workshop creation.
+- Workshop editing.
+- Draft saving.
+- Authenticated preview.
+- Publishing.
+- Workshop duplication.
+- Registration opening and closure.
+- Workshop cancellation and archival.
+- Poster and approved media management.
+- Custom form configuration.
+- Participant search and filtering.
+- Payment verification.
+- Attendance management.
+- Excel download and regeneration.
+- Confirmation email resend.
+- Admin user management.
+- Role and permission management.
+- Audit logs.
+
+Workshop duplication must copy only approved configuration, not registrations, payment records, attendance, or personal information.
+
+Draft preview must not make unpublished workshop data publicly accessible.
+
+## 12. Role-Based Access Control
+
+Implement server-side permission enforcement.
+
+Initial proposed roles:
+
+### Super Admin
+
+- Full workshop management.
+- User and role management.
+- Audit log access.
+- Registration and export access.
+- Payment verification.
+- Attendance management.
+
+### Workshop Manager
+
+- Create, edit, preview, publish, and archive workshops.
+- Manage registrations.
+- Verify payments.
+- Download Excel workbooks.
+- Manage attendance.
+- Resend confirmation emails.
+
+### Coordinator
+
+- Access assigned workshops only.
+- View necessary participant information.
+- Manage attendance.
+- Resend approved confirmation emails.
+- No unrestricted Excel export or role management.
+
+### Viewer
+
+- Read-only aggregate dashboard and workshop reports.
+- No participant PII access.
+- No Excel downloads.
+- No modification privileges.
+
+Implement object-level authorization and workshop assignments where required.
+
+Do not rely on hidden frontend buttons as an authorization mechanism.
+
+Provide a secure initial Super Admin provisioning procedure.
+
+Do not hardcode default passwords, admin credentials, or secret bootstrap tokens.
+
+## 13. Admin Authentication and Security
+
+Inspect existing authentication before selecting the implementation.
+
+Proposed requirements:
+
+- Secure password hashing using Argon2id or an approved equivalent.
+- Persistent server-side sessions.
+- Secure, HttpOnly, host-only cookies.
+- Appropriate SameSite policy.
+- Session expiration and rotation.
+- CSRF protection.
+- Login rate limiting.
+- Account deactivation.
+- Secure password reset.
+- MFA for privileged accounts.
+- Secure MFA recovery procedure.
+- No authentication tokens stored in browser localStorage.
+- Server-side authorization for every protected API.
+
+Prevent admin session cookies from being unnecessarily shared with corporate or scanner hostnames.
+
+Do not expose admin credentials or private environment variables in the frontend bundle.
+
+Do not introduce hardcoded production accounts.
+
+## 14. Manual Attendance
+
+Allow authorized staff to mark attendance per workshop.
+
+Attendance states:
+
+- Not marked.
+- Present.
+- Absent.
+
+Record:
+
+- Registration ID.
+- Workshop ID.
+- Attendance status.
+- Marked by.
+- Marked at.
+- Updated at.
+
+Support bulk attendance operations with permission checks and audit logging.
+
+Only eligible registrations should be included in the attendance roster.
+
+Synchronize attendance changes into the workshop-specific Excel workbook.
+
+Do not implement QR attendance or certificate generation in the initial version.
+
+## 15. Email Confirmation System
+
+Registration confirmation must be available through the website and email.
+
+Evaluate the existing Microsoft 365 environment and supported email delivery mechanisms.
+
+The sender mailbox must be approved before implementation.
+
+Do not assume a mailbox, SMTP password, Microsoft Graph permission, or tenant configuration exists.
+
+Implement a persistent email job queue with:
+
+- Delivery status.
+- Retry handling.
+- Idempotency.
+- Safe error logging.
+- Authorized manual resend.
+- Rate limits.
+
+Registration success must not depend on immediate email delivery.
+
+Use branded email templates for:
+
+- Free workshop registration confirmation.
+- Paid workshop registration received and payment pending.
+- Paid workshop confirmation after manual verification.
+- Workshop cancellation notification where approved.
+
+Do not send marketing emails without appropriate separate permission.
+
+Do not include sensitive participant information in email URLs.
+
+Do not expose private meeting links to unauthorized recipients.
+
+Do not modify Microsoft 365, DNS, SPF, DKIM, or DMARC without separate approval.
+
+## 16. API Design
+
+Extend the existing Express backend using modular routes, controllers, services, validation, repositories, and middleware consistent with the repository architecture.
+
+Proposed public endpoints:
+
+- GET /api/workshops
+- GET /api/workshops/:slug
+- GET /api/workshops/:slug/form
+- GET /api/workshops/:slug/availability
+- POST /api/workshops/:slug/register
+
+Proposed protected admin endpoints:
+
+- POST /api/admin/auth/login
+- POST /api/admin/auth/logout
+- GET /api/admin/auth/me
+- GET /api/admin/workshops
+- POST /api/admin/workshops
+- PATCH /api/admin/workshops/:id
+- POST /api/admin/workshops/:id/publish
+- POST /api/admin/workshops/:id/duplicate
+- POST /api/admin/workshops/:id/archive
+- GET /api/admin/workshops/:id/registrations
+- PATCH /api/admin/registrations/:id/status
+- PATCH /api/admin/registrations/:id/payment
+- PATCH /api/admin/registrations/:id/attendance
+- GET /api/admin/workshops/:id/export
+- POST /api/admin/workshops/:id/export/regenerate
+- POST /api/admin/registrations/:id/resend-email
+- GET /api/admin/dashboard
+- GET /api/admin/audit-logs
+
+Include additional endpoints for user management, workshop assignments, form configuration, and media management as required.
+
+Use appropriate HTTP status codes, consistent response schemas, pagination, filtering, request validation, and safe error handling.
+
+Do not expose internal stack traces, SQL errors, credentials, filesystem paths, or unpublished workshop information through public responses.
+
+## 17. UI/UX and Brand Requirements
+
+Preserve the original TechDefends and TechDefends Academy branding.
+
+Use:
+
+- Existing official logo.
+- Premium white and neutral backgrounds.
+- Existing crimson red brand accents.
+- Consistent typography.
+- Responsive layouts.
+- Accessible form labels.
+- Keyboard navigation.
+- Appropriate contrast.
+- Loading and empty states.
+- Clear validation feedback.
+- Mobile-friendly registration forms.
+- Professional workshop cards.
+- Responsive admin tables and filters.
+
+Do not redesign unrelated corporate or Academy pages.
+
+Do not replace the official logo.
+
+Do not add fictional production statistics, testimonials, trainers, workshop registrations, or workshop listings.
+
+Use test fixtures only in clearly separated development and testing environments.
+
+## 18. SEO and Social Sharing
+
+Each published workshop must support:
+
+- Unique page title.
+- Meta description.
+- Canonical URL.
+- Open Graph metadata.
+- Social preview image.
+- Valid Event structured data where applicable.
+- Accurate event status.
+- Inclusion in the Academy sitemap.
+
+Inspect the existing React SPA and sitemap generation architecture.
+
+Evaluate crawler-readable server-rendered metadata, prerendering, or equivalent approaches for dynamic workshop pages.
+
+Do not claim SEO completion based only on client-side metadata updates.
+
+Draft and admin pages must not be publicly indexed.
+
+Ensure the dynamic workshop publishing workflow can update discoverability without requiring a new frontend build for every workshop.
+
+Preserve existing corporate and Academy SEO behavior.
+
+## 19. Privacy and Existing Tracking Protection
+
+Preserve:
+
+- Services Meta Pixel ID 2175467999811760.
+- Academy Meta Pixel ID 1624096726151919.
+- Existing hostname-based Pixel configuration.
+- Explicit cookie consent.
+- Independent Analytics and Marketing consent.
+- Global Privacy Control handling.
+- Consent withdrawal.
+- GA4 and GTM configuration.
+- Existing PHP2Shell tracking exclusion.
+- Existing sensitive URL protections.
+- Existing Meta domain verification metadata.
+
+Extend tracking isolation to admin routes, registration forms, confirmation pages, and other sensitive participant-data contexts.
+
+Do not send participant names, emails, phone numbers, custom answers, registration identifiers, payment information, or private workshop details to Meta Pixel, GA4, GTM, URLs, or third-party analytics.
+
+Preserve consent-aware public workshop PageView tracking where appropriate.
+
+Do not implement CompleteRegistration events, advertising conversions, advanced matching, or Conversions API.
+
+Do not attempt to resolve previously identified Meta event delivery issues as an unrelated part of this project.
+
+Separate workshop registration acknowledgement from optional future marketing consent.
+
+Define a configurable retention policy and authorized data deletion workflow.
+
+## 20. File Upload and Storage Security
+
+Workshop poster uploads must be restricted to authorized admins.
+
+Validate:
+
+- File extension.
+- MIME type.
+- Actual file content.
+- Maximum size.
+- Image dimensions.
+- Safe filenames.
+
+Reject executable files, unsafe SVG content, path traversal attempts, and unsupported formats.
+
+Use generated storage identifiers instead of trusting user-supplied filenames.
+
+Store private exports separately from approved public media.
+
+Do not expose registration workbooks, database backups, audit logs, or temporary files through Nginx public directories.
+
+Ensure application deployments cannot overwrite persistent workshop data.
+
+## 21. Backup and Recovery
+
+Design:
+
+- Automated database backups.
+- Persistent media backups.
+- Encrypted off-instance backup storage.
+- Configurable backup retention.
+- Restore verification.
+- Export regeneration from database records.
+- Safe recovery from interrupted deployment.
+- Database migration recovery procedures.
+
+Excel files are derivative exports, not the primary backup strategy.
+
+Do not create production backup jobs, cloud resources, or storage buckets without approval.
+
+## 22. Audit Logging
+
+Record security-relevant administrative actions, including:
+
+- Login success and failure.
+- User creation and deactivation.
+- Role changes.
+- Workshop creation and publication.
+- Workshop cancellation and archival.
+- Payment verification.
+- Registration status changes.
+- Attendance changes.
+- Excel downloads.
+- Email resend.
+- Configuration changes.
+
+Include actor, action, target, timestamp, and appropriate outcome.
+
+Do not log passwords, session tokens, full request bodies, or unnecessary participant PII.
+
+Restrict audit log access to authorized roles.
+
+## 23. Required Testing
+
+Prepare automated tests for:
+
+### Functional
+
+- Workshop creation.
+- Draft preview.
+- Publishing.
+- Public listing.
+- Workshop detail retrieval.
+- Dynamic form rendering.
+- Standard and custom field validation.
+- Free registration.
+- Paid pending registration.
+- Manual payment verification.
+- Attendance.
+- Excel generation.
+- Email queue and retries.
+
+### Concurrency and Data Integrity
+
+- Duplicate registration.
+- Simultaneous last-seat registration.
+- Expired payment holds.
+- Repeated submission idempotency.
+- Concurrent Excel generation.
+- Failed export recovery.
+- Failed email delivery recovery.
+- Form version compatibility.
+- Application restart and persistent data recovery.
+
+### Security
+
+- Unauthorized admin API access.
+- Role privilege escalation.
+- IDOR.
+- CSRF.
+- XSS.
+- SQL injection.
+- Path traversal.
+- Malicious uploads.
+- Spreadsheet formula injection.
+- Brute-force login protection.
+- Session expiration.
+- Cross-host access.
+- Draft workshop information disclosure.
+- Public access to private exports.
+- Participant PII leakage through analytics or logs.
+
+### Existing Application Regression
+
+- Corporate website.
+- Academy website.
+- Existing courses.
+- Existing internship registration.
+- Existing contact forms.
+- PHP2Shell scanner.
+- Meta Pixel consent behavior.
+- GA4 and GTM consent behavior.
+- Meta domain verification tag.
+- Existing SEO and sitemap.
+- Desktop and mobile navigation.
+
+Run existing project tests where available.
+
+Do not fabricate successful test results.
+
+## 24. Development Phases and Approval Gates
+
+Implement the project in controlled phases.
+
+### Phase 0 — Repository and Infrastructure Audit
+
+Inspect and report:
+
+- Actual project structure.
+- Current frontend and backend architecture.
+- Existing hostname routing.
+- Existing database and migration framework.
+- Existing authentication and session handling.
+- Existing form submission APIs.
+- Existing file storage.
+- Existing email integrations.
+- Existing dependencies.
+- Existing build and deployment process.
+- Existing tracking and consent architecture.
+- Existing sitemap and SEO architecture.
+- Required production infrastructure.
+- Potential conflicts and risks.
+
+Produce a complete proposed implementation plan.
+
+Do not modify source code during Phase 0.
+
+### Phase 1 — Database and Backend Foundation
+
+After separate approval:
+
+- Database schema.
+- Migration strategy.
+- Persistent repositories.
+- Validation.
+- Workshop and registration services.
+- Transactional capacity handling.
+- Public and protected API foundations.
+
+### Phase 2 — Admin Authentication and RBAC
+
+After separate approval:
+
+- Secure authentication.
+- Persistent sessions.
+- MFA.
+- Roles and permissions.
+- Workshop assignments.
+- Admin provisioning.
+- Audit logging.
+
+### Phase 3 — Workshop Management
+
+After separate approval:
+
+- Admin workshop editor.
+- Draft and preview.
+- Publishing.
+- Form builder.
+- Media handling.
+- Workshop lifecycle management.
+
+### Phase 4 — Public Workshop Portal
+
+After separate approval:
+
+- Academy navigation.
+- Workshop listing.
+- Workshop detail pages.
+- Dynamic registration forms.
+- Confirmation pages.
+- Responsive design.
+- SEO implementation.
+
+### Phase 5 — Excel and Email Automation
+
+After separate approval:
+
+- Private workbook storage.
+- Persistent export jobs.
+- Authenticated downloads.
+- Email delivery integration.
+- Retry and recovery handling.
+
+### Phase 6 — Operational Management
+
+After separate approval:
+
+- Registration dashboard.
+- Manual payment verification.
+- Attendance management.
+- Search and filtering.
+- Aggregate reports.
+- Operational audit controls.
+
+### Phase 7 — Security, QA and Deployment Preparation
+
+After separate approval:
+
+- Full functional testing.
+- Security testing.
+- Concurrency testing.
+- Existing application regression testing.
+- Build verification.
+- Database migration documentation.
+- Backup and rollback plan.
+- Staging verification plan.
+- Manual production deployment instructions.
+
+Stop at the end of each phase and wait for approval before starting the next phase.
+
+## 25. Infrastructure and Deployment Restrictions
+
+Do not:
+
+- Commit or push to GitHub without approval.
+- Deploy to AWS EC2 automatically.
+- Deploy to Firebase.
+- Deploy to Google Cloud Run.
+- Modify Nginx configuration.
+- Modify DNS records.
+- Modify Microsoft 365 configuration.
+- Modify SSL certificates.
+- Create paid cloud resources.
+- Install production database software.
+- Execute production database migrations.
+- Modify production environment variables.
+- Request private credentials.
+- Delete existing production data.
+- Modify unrelated application functionality.
+- Weaken CSP or existing security controls.
+
+Any necessary infrastructure change must be documented and separately approved.
+
+The existing production application must remain functional throughout development.
+
+## 26. Phase 0 Required Deliverable
+
+For the first response, provide a comprehensive technical audit and implementation plan only.
+
+Include:
+
+1. Existing project architecture findings.
+2. Confirmed repository structure.
+3. Existing database availability.
+4. Recommended database architecture.
+5. Proposed database schema and relationships.
+6. Proposed migration strategy.
+7. Proposed API endpoints.
+8. Proposed frontend routes.
+9. Proposed admin portal architecture.
+10. RBAC permission matrix.
+11. Authentication and MFA approach.
+12. Dynamic form versioning approach.
+13. Registration concurrency and idempotency design.
+14. Paid workshop interim workflow.
+15. Excel generation and private storage design.
+16. Email delivery and queue design.
+17. SEO and social sharing strategy.
+18. Tracking isolation strategy.
+19. Proposed source files to create or modify.
+20. Required new dependencies with justification.
+21. Security threat model.
+22. Backup and disaster recovery plan.
+23. Testing strategy.
+24. Phase-wise implementation roadmap.
+25. Estimated development effort.
+26. Infrastructure requirements.
+27. Expected additional operational costs.
+28. External configuration dependencies.
+29. Risks, limitations, and unresolved decisions.
+30. Explicit confirmation that no code, infrastructure, or production data was modified.
+
+Clearly distinguish verified repository findings from proposed architecture and assumptions.
+
+If repository access, Git history, server access, database configuration, or external account information is unavailable, report the limitation instead of guessing.
+
+Do not request unnecessary clarification if the finalized business requirements already provide the answer.
+
+## FINAL INSTRUCTION
+
+This is the master project specification.
+
+For now, perform Phase 0 only.
+
+Do not implement code, install dependencies, create database migrations, synchronize GitHub, or deploy anything.
+
+Return the complete technical audit and proposed implementation plan.
+
+Wait for my explicit approval before beginning Phase 1.
+
+Final response status:
+
+PHASE 0 AUDIT COMPLETE — AWAITING ARCHITECTURE AND IMPLEMENTATION APPROVAL.

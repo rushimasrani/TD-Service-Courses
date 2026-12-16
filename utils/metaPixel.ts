@@ -1,19 +1,23 @@
 /**
- * TechDefends Meta Pixel Controller (PageView-Only, Opt-In, Fail-Closed)
+ * TechDefends Meta Pixel & Conversions API Client Controller
  *
- * Hostname Allowlist:
- * - techdefends.com           -> 2175467999811760
- * - www.techdefends.com       -> 2175467999811760
- * - academy.techdefends.com   -> 1624096726151919
- * - php2shell.techdefends.com -> Disabled (null)
- * - localhost / preview / all other hostnames -> Disabled (null)
+ * Hostname & Route Policy:
+ * - Services Pixel / Dataset: 2175467999811760
+ *   - techdefends.com, www.techdefends.com -> PageView, Contact, confirmed Lead
+ *   - techdefends.com/security-check, www.techdefends.com/security-check -> PageView ONLY (Task 2)
+ *   - php2shell.techdefends.com/ (exact root landing page ONLY) -> PageView ONLY (Task 2)
+ * - Academy Pixel / Dataset: 1624096726151919
+ *   - academy.techdefends.com -> PageView, Contact, confirmed Lead
+ *   - academy.techdefends.com/trainings/internship -> PageView & confirmed SubmitApplication ONLY (Task 1)
+ * - All excluded scanner subroutes, scan APIs, localhost, preview, staging, simulation params -> Disabled (null)
  *
  * Enforces:
  * - Strict own-property allowlist lookup (fail-closed)
- * - Complete exclusion of PHP2Shell scanner routes and dev simulation parameters
- * - Explicit Marketing opt-in consent gate before script injection or fbq calls
+ * - Explicit client Marketing opt-in consent AND server-verifiable consent receipt before any Browser or CAPI event
  * - Single Pixel initialization per document (never initializes multiple Pixels)
- * - Zero Advanced Matching, autoConfig disabled, trackSingle PageView-only dispatch
+ * - Zero Advanced Matching, autoConfig disabled, fbq.disablePushState = true before fbevents.js loads
+ * - Matching opaque `eventID` / `event_id` across Browser Pixel and Server CAPI for deduplication
+ * - Zero PII, zero scan targets/results, zero contact hrefs/numbers/messages transmitted to Meta
  * - Sensitive URL, query parameter, fragment, and referrer blocking
  * - Monotonic generation guard against async script-load consent races
  */
@@ -23,16 +27,22 @@ import {
   clearFirstPartyMarketingCookies,
   getConsentPreferences,
   isGlobalPrivacyControlEnabled,
+  isServerMarketingConsentVerified,
 } from './consent';
 
 export const META_PIXEL_SCRIPT_ID = 'td-meta-pixel-script';
 export const META_PIXEL_SCRIPT_URL = 'https://connect.facebook.net/en_US/fbevents.js';
+export const SERVICES_META_PIXEL_ID = '2175467999811760';
+export const ACADEMY_META_PIXEL_ID = '1624096726151919';
+
+export type MetaTrackedEventName = 'PageView' | 'Contact' | 'Lead' | 'SubmitApplication';
+export type MetaContactChannel = 'phone' | 'email' | 'whatsapp';
 
 export const PRODUCTION_PIXEL_ALLOWLIST: Readonly<Record<string, string>> = Object.freeze(
   Object.assign(Object.create(null), {
-    'techdefends.com': '2175467999811760',
-    'www.techdefends.com': '2175467999811760',
-    'academy.techdefends.com': '1624096726151919',
+    'techdefends.com': SERVICES_META_PIXEL_ID,
+    'www.techdefends.com': SERVICES_META_PIXEL_ID,
+    'academy.techdefends.com': ACADEMY_META_PIXEL_ID,
   })
 );
 
@@ -121,6 +131,7 @@ const PHONE_PATTERN = /(?:\+?\d[\d\s\-()]{8,}\d)/;
 const EMBEDDED_URL_PATTERN = /https?:\/\//i;
 const SENSITIVE_FRAGMENT_KEY_PATTERN =
   /(?:^|[#&?])(access_token|id_token|refresh_token|token|reset_token|auth|code|email|phone|password|session|target|url|student|applicant)=/i;
+const OPAQUE_EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{16,80}$/;
 
 export interface FbqFunction {
   (...args: unknown[]): void;
@@ -153,7 +164,16 @@ export interface RouteEligibilityResult {
     | 'sensitive_hash_fragment'
     | 'sensitive_referrer'
     | 'gpc_enabled'
-    | 'missing_marketing_consent';
+    | 'missing_marketing_consent'
+    | 'missing_server_consent_receipt'
+    | 'event_not_allowed_for_route';
+}
+
+export interface MetaCapiMirrorRequest {
+  eventName: 'PageView' | 'Contact';
+  eventId: string;
+  pathname: string;
+  contactChannel?: MetaContactChannel;
 }
 
 export interface MetaPixelRuntimeHooks {
@@ -167,13 +187,19 @@ export interface MetaPixelRuntimeHooks {
   ) => void;
   reloadDocument?: () => void;
   clearCookies?: (hostname: string) => void;
+  isServerConsentVerified?: () => boolean;
+  sendCapiMirror?: (payload: MetaCapiMirrorRequest) => void;
+  generateEventId?: (prefix: 'pv' | 'ct') => string;
 }
 
 interface PendingMetaRoute {
   canonicalKey: string;
+  canonicalPathname: string;
   pixelId: string;
+  eventId: string;
   generation: number;
   consentOverride?: ConsentPreferences;
+  serverConsentOverride?: boolean;
 }
 
 interface MetaPixelInternalState {
@@ -182,8 +208,10 @@ interface MetaPixelInternalState {
   scriptBlocked: boolean;
   initializedPixelId: string | null;
   lastTrackedCanonicalKey: string | null;
+  lastTrackedEventId: string | null;
   pendingRoute: PendingMetaRoute | null;
   consentGeneration: number;
+  dispatchedConversionEventIds: Set<string>;
   runtime: MetaPixelRuntimeHooks;
 }
 
@@ -193,10 +221,31 @@ const state: MetaPixelInternalState = {
   scriptBlocked: false,
   initializedPixelId: null,
   lastTrackedCanonicalKey: null,
+  lastTrackedEventId: null,
   pendingRoute: null,
   consentGeneration: 0,
+  dispatchedConversionEventIds: new Set<string>(),
   runtime: {},
 };
+
+/**
+ * Generates a unique, opaque event ID for Browser Pixel (`eventID`) and Server CAPI (`event_id`).
+ */
+export function generateMetaEventId(prefix: 'pv' | 'ct' = 'pv'): string {
+  if (state.runtime.generateEventId) {
+    return state.runtime.generateEventId(prefix);
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `td_${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `td_${prefix}_${hex}`;
+  }
+  return `td_${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`;
+}
 
 /**
  * Normalizes a hostname safely (trim, lowercase, strip trailing dot and optional port).
@@ -205,12 +254,10 @@ export function normalizeHostname(hostname: string | null | undefined): string {
   if (!hostname || typeof hostname !== 'string') return '';
   let normalized = hostname.trim().toLowerCase();
   if (!normalized) return '';
-  // Strip optional port suffix if passed
   const colonIdx = normalized.indexOf(':');
   if (colonIdx !== -1 && !normalized.startsWith('[')) {
     normalized = normalized.slice(0, colonIdx);
   }
-  // Strip trailing DNS root dot
   if (normalized.endsWith('.')) {
     normalized = normalized.slice(0, -1);
   }
@@ -244,14 +291,15 @@ export function hasDevSimulationParam(search?: string): boolean {
       if (key.toLowerCase() === 'subdomain') return true;
     }
   } catch {
-    return true; // Fail closed on unparseable search strings
+    return true;
   }
   return false;
 }
 
 /**
- * Determines whether the current host/path/search represents a PHP2Shell scanner context.
- * Scanner exclusions always take precedence over hostname eligibility and user consent.
+ * Determines whether the current host/path/search represents ANY PHP2Shell scanner context.
+ * Used by Analytics (GA4/GTM) to remain 100% excluded across all scanner pages, and as the
+ * base check for Meta scanner isolation.
  */
 export function isScannerContext(
   hostname: string,
@@ -289,7 +337,68 @@ export function isScannerContext(
 }
 
 /**
- * Checks whether a route path is sensitive (e.g. internship applications containing student PII).
+ * Task 2: Returns true ONLY for the explicitly approved public PHP2Shell scanner landing pages
+ * eligible for Services Meta Pixel (`2175467999811760`) PageView measurement ONLY:
+ * - https://techdefends.com/security-check
+ * - https://www.techdefends.com/security-check
+ * - https://php2shell.techdefends.com/ (exact root landing page only)
+ *
+ * Excludes dev simulation params, scanner subroutes, Academy host, localhost, and preview domains.
+ */
+export function isApprovedScannerLandingRoute(
+  hostname: string,
+  pathname = '/',
+  search = ''
+): boolean {
+  if (hasDevSimulationParam(search)) {
+    return false;
+  }
+  const host = normalizeHostname(hostname);
+  const path = normalizePathname(pathname);
+
+  if ((host === 'techdefends.com' || host === 'www.techdefends.com') && path === '/security-check') {
+    return true;
+  }
+  if (host === 'php2shell.techdefends.com' && path === '/') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the context is a scanner route that remains STRICTLY excluded from Meta Pixel
+ * (all scanner subpaths, scan APIs, ?subdomain=php2shell, Academy /security-check, localhost, etc.).
+ */
+export function isExcludedScannerRoute(
+  hostname: string,
+  pathname = '/',
+  search = ''
+): boolean {
+  return isScannerContext(hostname, pathname, search) && !isApprovedScannerLandingRoute(hostname, pathname, search);
+}
+
+/**
+ * Task 1: Returns true ONLY for the exact Academy Internship Application route:
+ * - https://academy.techdefends.com/trainings/internship
+ * Eligible for Academy Pixel (`1624096726151919`) PageView & backend-confirmed SubmitApplication ONLY.
+ */
+export function isApprovedInternshipLandingRoute(
+  hostname: string,
+  pathname = '/',
+  search = ''
+): boolean {
+  if (hasDevSimulationParam(search)) {
+    return false;
+  }
+  return (
+    normalizeHostname(hostname) === 'academy.techdefends.com' &&
+    normalizePathname(pathname) === '/trainings/internship'
+  );
+}
+
+/**
+ * Checks whether a route path is sensitive (e.g. internship application paths).
+ * GA4/GTM Analytics remains strictly excluded on all sensitive paths.
  */
 export function isSensitiveRoutePath(pathname: string): boolean {
   const path = normalizePathname(pathname);
@@ -337,7 +446,7 @@ export function hasSensitiveQueryParams(search?: string): boolean {
       }
     }
   } catch {
-    return true; // Fail closed on malformed query string
+    return true;
   }
   return false;
 }
@@ -383,7 +492,6 @@ export function isSensitiveReferrer(referrer?: string): boolean {
     }
     return false;
   } catch {
-    // Non-URL referrer string — check raw patterns defensively
     return (
       /php2shell|security-check|internship/i.test(referrer) ||
       EMAIL_PATTERN.test(referrer) ||
@@ -395,6 +503,7 @@ export function isSensitiveReferrer(referrer?: string): boolean {
 /**
  * Returns true if the current route, query parameters, hash fragment, or referrer
  * contains sensitive application, authentication, PII, or scanner data.
+ * Note: Used directly by GA4/GTM Analytics to keep Analytics blocked on internship & scanner routes.
  */
 export function isSensitiveTrackingContext(ctx: MetaPixelContext): boolean {
   return (
@@ -406,13 +515,34 @@ export function isSensitiveTrackingContext(ctx: MetaPixelContext): boolean {
 }
 
 /**
+ * Returns true if the current context is sensitive for Meta Pixel specifically
+ * (respecting the minimal Task 1 allowance for exact `academy.techdefends.com/trainings/internship`
+ * while still enforcing query, hash, and referrer sensitivity guards).
+ */
+export function isSensitiveMetaTrackingContext(ctx: MetaPixelContext): boolean {
+  const pathIsSensitiveForMeta =
+    isSensitiveRoutePath(ctx.pathname) &&
+    !isApprovedInternshipLandingRoute(ctx.hostname, ctx.pathname, ctx.search || '');
+
+  return (
+    pathIsSensitiveForMeta ||
+    hasSensitiveQueryParams(ctx.search) ||
+    hasSensitiveHashFragment(ctx.hash) ||
+    isSensitiveReferrer(ctx.referrer)
+  );
+}
+
+/**
  * Strict, fail-closed Pixel ID resolver using safe own-property lookup.
- * Returns null for php2shell, localhost, AI Studio preview, staging, simulation params,
- * and every non-allowlisted hostname.
+ * - techdefends.com, www.techdefends.com -> 2175467999811760 (Services)
+ * - academy.techdefends.com -> 1624096726151919 (Academy)
+ * - php2shell.techdefends.com -> 2175467999811760 ONLY when pathname === '/' (exact approved landing page)
+ * - All other hostnames / simulation params -> null
  */
 export function getMetaPixelIdForHost(
   hostname: string,
-  search = ''
+  search = '',
+  pathname?: string
 ): string | null {
   if (hasDevSimulationParam(search)) {
     return null;
@@ -420,6 +550,13 @@ export function getMetaPixelIdForHost(
 
   const normalized = normalizeHostname(hostname);
   if (!normalized) return null;
+
+  if (normalized === 'php2shell.techdefends.com') {
+    if (pathname !== undefined && normalizePathname(pathname) === '/') {
+      return SERVICES_META_PIXEL_ID;
+    }
+    return null;
+  }
 
   if (Object.prototype.hasOwnProperty.call(PRODUCTION_PIXEL_ALLOWLIST, normalized)) {
     return PRODUCTION_PIXEL_ALLOWLIST[normalized];
@@ -429,29 +566,63 @@ export function getMetaPixelIdForHost(
 }
 
 /**
- * Evaluates full eligibility for Meta Pixel initialization and PageView dispatch.
+ * Evaluates full eligibility for Meta Pixel & CAPI event dispatch.
  */
 export function evaluateMetaPixelEligibility(
   ctx: MetaPixelContext,
-  consent: ConsentPreferences
-): RouteEligibilityResult {
-  if (isScannerContext(ctx.hostname, ctx.pathname, ctx.search || '')) {
-    return { eligible: false, pixelId: null, reason: 'scanner_excluded' };
+  consent: ConsentPreferences,
+  options?: {
+    eventName?: MetaTrackedEventName;
+    serverConsentVerified?: boolean;
   }
+): RouteEligibilityResult {
+  const eventName: MetaTrackedEventName = options?.eventName || 'PageView';
 
+  // 1. Dev simulation parameters always disable production tracking
   if (hasDevSimulationParam(ctx.search)) {
+    if (isScannerContext(ctx.hostname, ctx.pathname, ctx.search || '')) {
+      return { eligible: false, pixelId: null, reason: 'scanner_excluded' };
+    }
     return { eligible: false, pixelId: null, reason: 'simulation_param_active' };
   }
 
-  const pixelId = getMetaPixelIdForHost(ctx.hostname, ctx.search);
+  // 2. Excluded scanner routes (all scanner subpaths, Academy /security-check, localhost scanner, etc.)
+  if (isExcludedScannerRoute(ctx.hostname, ctx.pathname, ctx.search || '')) {
+    return { eligible: false, pixelId: null, reason: 'scanner_excluded' };
+  }
+
+  // 3. Approved PHP2Shell landing pages (Task 2): PageView ONLY (never Contact, Lead, or SubmitApplication)
+  if (isApprovedScannerLandingRoute(ctx.hostname, ctx.pathname, ctx.search || '')) {
+    if (eventName !== 'PageView') {
+      return { eligible: false, pixelId: null, reason: 'scanner_excluded' };
+    }
+  }
+
+  // 4. Strict hostname -> Pixel ID allowlist
+  const pixelId = getMetaPixelIdForHost(ctx.hostname, ctx.search, ctx.pathname);
   if (!pixelId) {
     return { eligible: false, pixelId: null, reason: 'hostname_not_allowed' };
   }
 
-  if (isSensitiveRoutePath(ctx.pathname)) {
-    return { eligible: false, pixelId: null, reason: 'sensitive_route' };
+  // 5. Strict event-route scoping: SubmitApplication is strictly Academy Internship only;
+  //    sensitive routes remain blocked except Task 1 exact academy.techdefends.com/trainings/internship
+  if (
+    eventName === 'SubmitApplication' &&
+    !isApprovedInternshipLandingRoute(ctx.hostname, ctx.pathname, ctx.search || '')
+  ) {
+    return { eligible: false, pixelId: null, reason: 'event_not_allowed_for_route' };
   }
 
+  if (isSensitiveRoutePath(ctx.pathname)) {
+    const isApprovedInternship =
+      isApprovedInternshipLandingRoute(ctx.hostname, ctx.pathname, ctx.search || '') &&
+      (eventName === 'PageView' || eventName === 'SubmitApplication');
+    if (!isApprovedInternship) {
+      return { eligible: false, pixelId: null, reason: 'sensitive_route' };
+    }
+  }
+
+  // 6. Sensitive URL query params, hash fragments, and referrers
   if (hasSensitiveQueryParams(ctx.search)) {
     return { eligible: false, pixelId: null, reason: 'sensitive_query_param' };
   }
@@ -464,12 +635,26 @@ export function evaluateMetaPixelEligibility(
     return { eligible: false, pixelId: null, reason: 'sensitive_referrer' };
   }
 
+  // 7. Global Privacy Control (GPC) always overrides tracking
   if (isGlobalPrivacyControlEnabled()) {
     return { eligible: false, pixelId, reason: 'gpc_enabled' };
   }
 
+  // 8. Explicit client Marketing consent
   if (!consent || consent.status !== 'decided' || consent.marketing !== true) {
     return { eligible: false, pixelId, reason: 'missing_marketing_consent' };
+  }
+
+  // 9. Server-verifiable Marketing consent receipt synchronization
+  const serverVerified =
+    options?.serverConsentVerified !== undefined
+      ? options.serverConsentVerified
+      : state.runtime.isServerConsentVerified
+        ? state.runtime.isServerConsentVerified()
+        : isServerMarketingConsentVerified();
+
+  if (!serverVerified) {
+    return { eligible: false, pixelId, reason: 'missing_server_consent_receipt' };
   }
 
   return { eligible: true, pixelId, reason: 'eligible' };
@@ -524,14 +709,76 @@ export function isMetaPixelLoadedInDocument(): boolean {
 }
 
 /**
+ * Returns the currently initialized Meta Pixel ID in this document, if any.
+ */
+export function getInitializedMetaPixelId(): string | null {
+  return state.initializedPixelId;
+}
+
+/**
+ * Sends a non-blocking, same-origin mirror event (`PageView` or `Contact`) to `/api/meta/events`.
+ * Never transmits Dataset IDs, Pixel IDs, tokens, hrefs, phone numbers, emails, or scan data.
+ */
+function dispatchCapiMirrorEvent(payload: MetaCapiMirrorRequest): void {
+  if (state.runtime.sendCapiMirror) {
+    try {
+      state.runtime.sendCapiMirror(payload);
+    } catch {
+      // Never throw into UI event handlers
+    }
+    return;
+  }
+
+  if (typeof window === 'undefined') return;
+  const serialized = JSON.stringify(payload);
+
+  // For Contact clicks (which may trigger external navigation / mailto / tel), prefer keepalive fetch
+  // with sendBeacon fallback so user actions are never blocked or delayed.
+  if (typeof fetch === 'function') {
+    try {
+      void fetch('/api/meta/events', {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: serialized,
+      }).catch(() => {
+        if (payload.eventName === 'Contact' && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          try {
+            const blob = new Blob([serialized], { type: 'application/json' });
+            navigator.sendBeacon('/api/meta/events', blob);
+          } catch {
+            // Silent fail
+          }
+        }
+      });
+      return;
+    } catch {
+      // Fall through to sendBeacon
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+    try {
+      const blob = new Blob([serialized], { type: 'application/json' });
+      navigator.sendBeacon('/api/meta/events', blob);
+    } catch {
+      // Silent fail
+    }
+  }
+}
+
+/**
  * Installs the standard Meta Pixel fbq command queue stub safely (idempotent).
- * Sets Meta's documented `fbq.disablePushState = true` BEFORE fbevents.js loads so
- * Meta's implicit History API (pushState/replaceState) hook never fires automatic
- * PageViews alongside our centralized React Router tracker.
+ * Sets Meta's documented `fbq.disablePushState = true` on BOTH `win.fbq` and `win._fbq`
+ * BEFORE fbevents.js loads so Meta's implicit History API hook never fires duplicate PageViews.
  */
 function ensureFbqStub(win: Window & { fbq?: FbqFunction; _fbq?: FbqFunction }): FbqFunction {
   if (typeof win.fbq === 'function') {
     win.fbq.disablePushState = true;
+    if (win._fbq) {
+      win._fbq.disablePushState = true;
+    }
     return win.fbq;
   }
 
@@ -576,7 +823,6 @@ function loadMetaPixelScript(
   }
 
   if (state.scriptRequested) {
-    // Script already in flight; do not inject a duplicate <script> element
     return;
   }
 
@@ -585,9 +831,14 @@ function loadMetaPixelScript(
 
   const handleLoad = () => {
     state.scriptLoaded = true;
-    // Guard against consent withdrawal or scanner navigation during async script load
+    const win = getWin();
+    if (win?.fbq) {
+      win.fbq.disablePushState = true;
+    }
+    if (win?._fbq) {
+      win._fbq.disablePushState = true;
+    }
     if (generation !== state.consentGeneration) {
-      const win = getWin();
       try {
         win?.fbq?.('consent', 'revoke');
       } catch {
@@ -643,15 +894,16 @@ function ensurePixelInitialized(
   pixelId: string
 ): boolean {
   if (state.initializedPixelId) {
-    // Strictly prevent initializing a second Pixel ID on the same document
     return state.initializedPixelId === pixelId;
   }
 
   const fbq = ensureFbqStub(win);
 
   try {
-    // Keep Meta's implicit History API auto-tracking disabled on SPA route changes
     fbq.disablePushState = true;
+    if (win._fbq) {
+      win._fbq.disablePushState = true;
+    }
     // Disable automatic event scraping and automatic metadata collection
     fbq('set', 'autoConfig', false, pixelId);
     fbq('consent', 'grant');
@@ -667,21 +919,25 @@ function ensurePixelInitialized(
 /**
  * Main entry point called on route transitions and consent changes.
  *
- * - Strictly enforces hostname allowlist, scanner exclusion, sensitive URL/referrer guards,
- *   and Marketing opt-in consent.
+ * - Strictly enforces hostname allowlist, excluded scanner isolation, sensitive URL/referrer guards,
+ *   client Marketing opt-in consent, and verified server consent receipt.
  * - Never replays prior pre-consent routes.
  * - Deduplicates unchanged locations and React StrictMode double effects.
- * - Dispatches Pixel-specific `trackSingle(pixelId, 'PageView')` only.
+ * - Generates one opaque `eventID` per genuine PageView and dispatches BOTH:
+ *   1) Browser `fbq('trackSingle', pixelId, 'PageView', {}, { eventID })`
+ *   2) Mirrored same-origin `POST /api/meta/events` with exact same `event_id`
  */
 export function syncAndTrackMetaPageView(
   ctx: MetaPixelContext,
-  consentOverride?: ConsentPreferences
-): { tracked: boolean; reason: string; reloadedForIsolation?: boolean } {
+  consentOverride?: ConsentPreferences,
+  options?: { serverConsentVerified?: boolean }
+): { tracked: boolean; reason: string; eventId?: string; reloadedForIsolation?: boolean } {
   const consent = consentOverride || getConsentPreferences();
 
-  // Scanner boundary enforcement: if a previously tracked session enters a scanner route,
+  // Excluded scanner boundary enforcement: if a previously tracked session enters an excluded
+  // scanner route (e.g. /security-check/*, ?subdomain=php2shell, or Academy /security-check),
   // revoke immediately and force a clean document reload to evict any loaded Meta script.
-  if (isScannerContext(ctx.hostname, ctx.pathname, ctx.search || '')) {
+  if (isExcludedScannerRoute(ctx.hostname, ctx.pathname, ctx.search || '')) {
     const wasLoaded = isMetaPixelLoadedInDocument();
     revokeMetaPixel(ctx.hostname, { triggerReloadIfLoaded: false });
     if (wasLoaded) {
@@ -691,10 +947,11 @@ export function syncAndTrackMetaPageView(
     return { tracked: false, reason: 'scanner_excluded' };
   }
 
-  const eligibility = evaluateMetaPixelEligibility(ctx, consent);
+  const eligibility = evaluateMetaPixelEligibility(ctx, consent, {
+    eventName: 'PageView',
+    serverConsentVerified: options?.serverConsentVerified,
+  });
   if (!eligibility.eligible || !eligibility.pixelId) {
-    // Leaving an eligible route for a sensitive route clears the last canonical key and
-    // cancels any pending async PageView so sensitive transitions never fire.
     state.lastTrackedCanonicalKey = null;
     state.pendingRoute = null;
     return { tracked: false, reason: eligibility.reason };
@@ -718,13 +975,29 @@ export function syncAndTrackMetaPageView(
     return { tracked: false, reason: 'different_pixel_already_initialized' };
   }
 
+  const canonicalPathname = normalizePathname(ctx.pathname);
+
+  // Preserve the same eventId if React StrictMode double-invokes while script is still loading for same route
+  const eventId =
+    state.pendingRoute &&
+    state.pendingRoute.canonicalKey === canonicalKey &&
+    state.pendingRoute.generation === currentGeneration
+      ? state.pendingRoute.eventId
+      : generateMetaEventId('pv');
+
   const flushPendingOrCurrent = (route: PendingMetaRoute) => {
-    // Re-verify generation & consent in case state changed asynchronously
     if (route.generation !== state.consentGeneration) return;
     if (!route.consentOverride) {
       const latest = getConsentPreferences();
       if (latest.status !== 'decided' || latest.marketing !== true) return;
     }
+    const serverOk =
+      route.serverConsentOverride !== undefined
+        ? route.serverConsentOverride
+        : state.runtime.isServerConsentVerified
+          ? state.runtime.isServerConsentVerified()
+          : isServerMarketingConsentVerified();
+    if (!serverOk) return;
     if (state.lastTrackedCanonicalKey === route.canonicalKey) return;
 
     const activeWin = getWin();
@@ -732,8 +1005,14 @@ export function syncAndTrackMetaPageView(
     if (!ensurePixelInitialized(activeWin, route.pixelId)) return;
 
     try {
-      activeWin.fbq?.('trackSingle', route.pixelId, 'PageView');
+      activeWin.fbq?.('trackSingle', route.pixelId, 'PageView', {}, { eventID: route.eventId });
       state.lastTrackedCanonicalKey = route.canonicalKey;
+      state.lastTrackedEventId = route.eventId;
+      dispatchCapiMirrorEvent({
+        eventName: 'PageView',
+        eventId: route.eventId,
+        pathname: route.canonicalPathname,
+      });
     } catch {
       // Never throw into React render/effect lifecycle
     }
@@ -741,18 +1020,20 @@ export function syncAndTrackMetaPageView(
 
   const targetRoute: PendingMetaRoute = {
     canonicalKey,
+    canonicalPathname,
     pixelId,
+    eventId,
     generation: currentGeneration,
     consentOverride,
+    serverConsentOverride: options?.serverConsentVerified,
   };
 
   if (state.scriptLoaded) {
     state.pendingRoute = null;
     flushPendingOrCurrent(targetRoute);
-    return { tracked: true, reason: 'tracked' };
+    return { tracked: true, reason: 'tracked', eventId };
   }
 
-  // Record latest eligible route while fbevents.js is loading asynchronously
   state.pendingRoute = targetRoute;
   ensureFbqStub(win);
   loadMetaPixelScript(currentGeneration, () => {
@@ -763,7 +1044,139 @@ export function syncAndTrackMetaPageView(
     }
   });
 
-  return { tracked: state.scriptLoaded, reason: state.scriptLoaded ? 'tracked' : 'script_loading' };
+  return {
+    tracked: state.scriptLoaded,
+    reason: state.scriptLoaded ? 'tracked' : 'script_loading',
+    eventId,
+  };
+}
+
+/**
+ * Tracks an intentional direct contact click (`tel:`, `mailto:`, WhatsApp) as a standard Meta `Contact` event.
+ * - Requires explicit client Marketing consent + verified server consent receipt + no GPC.
+ * - Blocked on PHP2Shell scanner pages, localhost, preview, and sensitive contexts.
+ * - Sends Browser `fbq('trackSingle', PIXEL_ID, 'Contact', {}, { eventID })` AND
+ *   non-blocking same-origin CAPI `POST /api/meta/events` with the exact same `event_id`.
+ * - NEVER sends destination phone number, email address, WhatsApp number, href, or prefilled message.
+ * - NEVER blocks or delays the visitor's contact action.
+ */
+export function trackMetaContactAction(
+  contactChannel: MetaContactChannel,
+  ctxOverride?: Partial<MetaPixelContext>,
+  consentOverride?: ConsentPreferences,
+  options?: { serverConsentVerified?: boolean }
+): { tracked: boolean; reason: string; eventId?: string; pixelId?: string | null } {
+  const win = getWin();
+  const doc = getDoc();
+  const ctx: MetaPixelContext = {
+    hostname: ctxOverride?.hostname ?? win?.location?.hostname ?? '',
+    pathname: ctxOverride?.pathname ?? win?.location?.pathname ?? '/',
+    search: ctxOverride?.search ?? win?.location?.search ?? '',
+    hash: ctxOverride?.hash ?? win?.location?.hash ?? '',
+    referrer: ctxOverride?.referrer ?? doc?.referrer ?? '',
+  };
+
+  const consent = consentOverride || getConsentPreferences();
+  const eligibility = evaluateMetaPixelEligibility(ctx, consent, {
+    eventName: 'Contact',
+    serverConsentVerified: options?.serverConsentVerified,
+  });
+
+  if (!eligibility.eligible || !eligibility.pixelId) {
+    return { tracked: false, reason: eligibility.reason, pixelId: eligibility.pixelId };
+  }
+
+  const pixelId = eligibility.pixelId;
+  if (state.initializedPixelId && state.initializedPixelId !== pixelId) {
+    return { tracked: false, reason: 'different_pixel_already_initialized', pixelId };
+  }
+
+  const eventId = generateMetaEventId('ct');
+
+  // Dispatch Browser Contact event if Pixel is loaded/ready (never block click waiting for script)
+  if (win && state.scriptLoaded && ensurePixelInitialized(win, pixelId)) {
+    try {
+      win.fbq?.('trackSingle', pixelId, 'Contact', {}, { eventID: eventId });
+    } catch {
+      // Never block or throw on user click
+    }
+  }
+
+  // Dispatch non-blocking server CAPI Contact with exact same event_id (zero href/phone/email/message)
+  dispatchCapiMirrorEvent({
+    eventName: 'Contact',
+    eventId,
+    pathname: normalizePathname(ctx.pathname),
+    contactChannel,
+  });
+
+  return { tracked: true, reason: 'tracked', eventId, pixelId };
+}
+
+/**
+ * Dispatches Browser Pixel `Lead` or `SubmitApplication` ONLY after the backend has confirmed
+ * acceptance of the submission and returned an opaque `serverEventId` (matching server CAPI `event_id`).
+ *
+ * - Never calls `/api/meta/events` (server already dispatched CAPI from `/api/inquiry` or `/api/internship-application`).
+ * - Deduplicates by `serverEventId` so retries never double-fire in the browser.
+ * - Sends zero form values or applicant PII.
+ */
+export function trackMetaConfirmedConversion(
+  eventName: 'Lead' | 'SubmitApplication',
+  serverEventId: string,
+  ctxOverride?: Partial<MetaPixelContext>,
+  consentOverride?: ConsentPreferences,
+  options?: { serverConsentVerified?: boolean }
+): { tracked: boolean; reason: string; eventId?: string; pixelId?: string | null } {
+  if (!serverEventId || typeof serverEventId !== 'string' || !OPAQUE_EVENT_ID_PATTERN.test(serverEventId)) {
+    return { tracked: false, reason: 'invalid_server_event_id', pixelId: null };
+  }
+
+  if (state.dispatchedConversionEventIds.has(serverEventId)) {
+    return { tracked: false, reason: 'deduplicated_conversion_event', eventId: serverEventId };
+  }
+
+  const win = getWin();
+  const doc = getDoc();
+  const ctx: MetaPixelContext = {
+    hostname: ctxOverride?.hostname ?? win?.location?.hostname ?? '',
+    pathname: ctxOverride?.pathname ?? win?.location?.pathname ?? '/',
+    search: ctxOverride?.search ?? win?.location?.search ?? '',
+    hash: ctxOverride?.hash ?? win?.location?.hash ?? '',
+    referrer: ctxOverride?.referrer ?? doc?.referrer ?? '',
+  };
+
+  const consent = consentOverride || getConsentPreferences();
+  const eligibility = evaluateMetaPixelEligibility(ctx, consent, {
+    eventName,
+    serverConsentVerified: options?.serverConsentVerified,
+  });
+
+  if (!eligibility.eligible || !eligibility.pixelId) {
+    return { tracked: false, reason: eligibility.reason, pixelId: eligibility.pixelId };
+  }
+
+  const pixelId = eligibility.pixelId;
+  if (state.initializedPixelId && state.initializedPixelId !== pixelId) {
+    return { tracked: false, reason: 'different_pixel_already_initialized', pixelId };
+  }
+
+  if (!win || !state.scriptLoaded || !ensurePixelInitialized(win, pixelId)) {
+    // Even if ad-blocker prevented fbevents.js from loading, server CAPI already dispatched with serverEventId
+    return { tracked: false, reason: 'browser_pixel_not_loaded', eventId: serverEventId, pixelId };
+  }
+
+  try {
+    win.fbq?.('trackSingle', pixelId, eventName, {}, { eventID: serverEventId });
+    state.dispatchedConversionEventIds.add(serverEventId);
+    if (state.dispatchedConversionEventIds.size > 500) {
+      const oldest = state.dispatchedConversionEventIds.values().next().value;
+      if (oldest) state.dispatchedConversionEventIds.delete(oldest);
+    }
+    return { tracked: true, reason: 'tracked', eventId: serverEventId, pixelId };
+  } catch {
+    return { tracked: false, reason: 'fbq_error', eventId: serverEventId, pixelId };
+  }
 }
 
 /**
@@ -778,12 +1191,12 @@ export function revokeMetaPixel(
   const wasLoaded = isMetaPixelLoadedInDocument();
   state.consentGeneration += 1;
   state.lastTrackedCanonicalKey = null;
+  state.lastTrackedEventId = null;
   state.pendingRoute = null;
 
   const win = getWin();
   if (win && typeof win.fbq === 'function') {
     try {
-      // Clear any unsent queued commands if script had not finished executing yet
       if (Array.isArray(win.fbq.queue)) {
         win.fbq.queue.length = 0;
       }
@@ -793,7 +1206,6 @@ export function revokeMetaPixel(
     }
   }
 
-  // Remove any pending script element if not yet loaded
   const doc = getDoc();
   if (doc && !state.scriptLoaded) {
     try {
@@ -854,8 +1266,10 @@ export function __resetMetaPixelStateForTests(): void {
   state.scriptBlocked = false;
   state.initializedPixelId = null;
   state.lastTrackedCanonicalKey = null;
+  state.lastTrackedEventId = null;
   state.pendingRoute = null;
   state.consentGeneration = 0;
+  state.dispatchedConversionEventIds.clear();
   state.runtime = {};
 }
 
@@ -869,6 +1283,7 @@ export function __getMetaPixelStateForTests() {
     scriptBlocked: state.scriptBlocked,
     initializedPixelId: state.initializedPixelId,
     lastTrackedCanonicalKey: state.lastTrackedCanonicalKey,
+    lastTrackedEventId: state.lastTrackedEventId,
     consentGeneration: state.consentGeneration,
   };
 }

@@ -35,11 +35,27 @@ import ChatWidget from './components/ChatWidget';
 import WhatsAppButton from './components/WhatsAppButton';
 import CookieConsentBanner from './components/CookieConsentBanner';
 import { isAcademyDomain, isScannerDomain } from './utils/domain';
-import { ConsentPreferences, getConsentPreferences, subscribeConsent } from './utils/consent';
+import {
+  ConsentPreferences,
+  ServerConsentSyncStatus,
+  getConsentPreferences,
+  getServerMarketingConsentStatus,
+  isGlobalPrivacyControlEnabled,
+  refreshServerConsentStatus,
+  subscribeConsent,
+  subscribeServerConsentSync,
+} from './utils/consent';
 import { isAnalyticsLoadedInDocument, syncAnalyticsConsent } from './utils/analytics';
 import {
+  SERVICES_META_PIXEL_ID,
+  getInitializedMetaPixelId,
+  hasSensitiveHashFragment,
+  hasSensitiveQueryParams,
+  isApprovedScannerLandingRoute,
+  isExcludedScannerRoute,
   isMetaPixelLoadedInDocument,
   isScannerContext,
+  isSensitiveMetaTrackingContext,
   isSensitiveTrackingContext,
   revokeMetaPixel,
   syncAndTrackMetaPageView,
@@ -54,22 +70,40 @@ const ScrollToTop = () => {
 };
 
 const IsolatedScannerGuard: React.FC = () => {
-  const needsCleanIsolation = isMetaPixelLoadedInDocument() || isAnalyticsLoadedInDocument();
+  const location = useLocation();
+  const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const isApprovedLanding =
+    isApprovedScannerLandingRoute(hostname, location.pathname, location.search) &&
+    !hasSensitiveQueryParams(location.search) &&
+    !hasSensitiveHashFragment(location.hash);
+
+  const loadedMetaId = getInitializedMetaPixelId();
+  const analyticsLoaded = isAnalyticsLoadedInDocument();
+  const disallowedMetaLoaded = isApprovedLanding
+    ? Boolean(loadedMetaId && loadedMetaId !== SERVICES_META_PIXEL_ID)
+    : isMetaPixelLoadedInDocument();
+
+  // Always evict GA4/GTM Analytics on any scanner route, and evict Meta Pixel on any
+  // excluded scanner route or if a non-Services Pixel was ever loaded in memory.
+  const needsCleanIsolation = analyticsLoaded || disallowedMetaLoaded;
 
   useLayoutEffect(() => {
     if (!needsCleanIsolation || typeof window === 'undefined') return;
-    const hostname = window.location.hostname;
+    const host = window.location.hostname;
     const consent = getConsentPreferences();
-    revokeMetaPixel(hostname, { triggerReloadIfLoaded: false });
+    if (disallowedMetaLoaded) {
+      revokeMetaPixel(host, { triggerReloadIfLoaded: false });
+    }
     syncAnalyticsConsent(consent, {
-      hostname,
+      hostname: host,
       pathname: window.location.pathname,
       search: window.location.search,
       hash: window.location.hash,
       referrer: typeof document !== 'undefined' ? document.referrer : '',
     });
     window.location.replace(window.location.href);
-  }, [needsCleanIsolation]);
+  }, [needsCleanIsolation, disallowedMetaLoaded]);
 
   if (needsCleanIsolation) {
     return (
@@ -85,16 +119,42 @@ const IsolatedScannerGuard: React.FC = () => {
 const TrackingController: React.FC = () => {
   const location = useLocation();
   const [consent, setConsent] = useState<ConsentPreferences>(() => getConsentPreferences());
+  const [serverConsentStatus, setServerConsentStatus] = useState<ServerConsentSyncStatus>(() =>
+    getServerMarketingConsentStatus()
+  );
   const prevConsentRef = useRef<ConsentPreferences>(consent);
+  const bootCheckedRef = useRef<boolean>(false);
 
   useEffect(() => {
-    return subscribeConsent((next) => {
+    const unsubConsent = subscribeConsent((next) => {
       setConsent(next);
     });
+    const unsubServer = subscribeServerConsentSync((status) => {
+      setServerConsentStatus(status);
+    });
+
+    // For returning visitors who previously saved Marketing consent in localStorage,
+    // verify the host-only HttpOnly server consent receipt before unlocking Meta tracking.
+    if (!bootCheckedRef.current) {
+      bootCheckedRef.current = true;
+      const initial = getConsentPreferences();
+      if (
+        initial.status === 'decided' &&
+        initial.marketing === true &&
+        !isGlobalPrivacyControlEnabled()
+      ) {
+        void refreshServerConsentStatus();
+      }
+    }
+
+    return () => {
+      unsubConsent();
+      unsubServer();
+    };
   }, []);
 
   // Guard against browser history restoration (bfcache pageshow) and Back/Forward (popstate)
-  // landing on a scanner or sensitive context while any third-party tracking script is in memory.
+  // landing on an excluded scanner or sensitive context while disallowed tracking scripts are in memory.
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -105,17 +165,22 @@ const TrackingController: React.FC = () => {
       const hash = window.location.hash;
       const referrer = typeof document !== 'undefined' ? document.referrer : '';
 
-      const isIsolatedTarget =
-        isScannerContext(hostname, pathname, search) ||
-        isSensitiveTrackingContext({ hostname, pathname, search, hash, referrer });
+      const isScanner = isScannerContext(hostname, pathname, search);
+      const isExcludedScanner = isExcludedScannerRoute(hostname, pathname, search);
+      const isSensitiveForAnalytics = isSensitiveTrackingContext({ hostname, pathname, search, hash, referrer });
+      const isSensitiveForMeta = isSensitiveMetaTrackingContext({ hostname, pathname, search, hash, referrer });
 
-      if (!isIsolatedTarget) return;
+      const loadedMetaId = getInitializedMetaPixelId();
+      const metaMustEvict =
+        (isExcludedScanner || isSensitiveForMeta) && isMetaPixelLoadedInDocument() ||
+        (isScanner && Boolean(loadedMetaId && loadedMetaId !== SERVICES_META_PIXEL_ID));
+      const analyticsMustEvict =
+        (isScanner || isSensitiveForAnalytics) && isAnalyticsLoadedInDocument();
 
-      const metaWasLoaded = isMetaPixelLoadedInDocument();
-      const analyticsWasLoaded = isAnalyticsLoadedInDocument();
-
-      if (metaWasLoaded || analyticsWasLoaded) {
-        revokeMetaPixel(hostname, { triggerReloadIfLoaded: false });
+      if (metaMustEvict || analyticsMustEvict) {
+        if (metaMustEvict) {
+          revokeMetaPixel(hostname, { triggerReloadIfLoaded: false });
+        }
         syncAnalyticsConsent(getConsentPreferences(), { hostname, pathname, search, hash, referrer });
         window.location.replace(window.location.href);
       }
@@ -136,7 +201,7 @@ const TrackingController: React.FC = () => {
   }, []);
 
   // Run isolation & tracking synchronization before paint via useLayoutEffect so
-  // scanner or sensitive URLs never remain interactive alongside loaded tracking scripts.
+  // excluded scanner or sensitive URLs never remain interactive alongside disallowed tracking scripts.
   useLayoutEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -152,18 +217,28 @@ const TrackingController: React.FC = () => {
     prevConsentRef.current = consent;
 
     const isScanner = isScannerContext(hostname, pathname, search);
-    const isSensitive = isSensitiveTrackingContext({ hostname, pathname, search, hash, referrer });
+    const isExcludedScanner = isExcludedScannerRoute(hostname, pathname, search);
+    const isSensitiveForAnalytics = isSensitiveTrackingContext({ hostname, pathname, search, hash, referrer });
+    const isSensitiveForMeta = isSensitiveMetaTrackingContext({ hostname, pathname, search, hash, referrer });
 
-    // Scanner & sensitive route/URL isolation boundary: if user enters a scanner or sensitive context
-    // while any optional third-party tracking script was already loaded in memory, revoke and reload cleanly.
-    if (isScanner || isSensitive) {
-      const metaWasLoaded = isMetaPixelLoadedInDocument();
+    // Strict Analytics isolation on all scanner routes & sensitive routes (including /trainings/internship)
+    if (isScanner || isSensitiveForAnalytics) {
       const analyticsWasLoaded = isAnalyticsLoadedInDocument();
-
-      revokeMetaPixel(hostname, { triggerReloadIfLoaded: false });
       syncAnalyticsConsent(consent, { hostname, pathname, search, hash, referrer });
+      if (analyticsWasLoaded) {
+        if (isExcludedScanner || isSensitiveForMeta) {
+          revokeMetaPixel(hostname, { triggerReloadIfLoaded: false });
+        }
+        window.location.replace(window.location.href);
+        return;
+      }
+    }
 
-      if (metaWasLoaded || analyticsWasLoaded) {
+    // Strict Meta isolation on excluded scanner subroutes & sensitive contexts
+    if (isExcludedScanner || isSensitiveForMeta) {
+      const metaWasLoaded = isMetaPixelLoadedInDocument();
+      revokeMetaPixel(hostname, { triggerReloadIfLoaded: false });
+      if (metaWasLoaded) {
         window.location.replace(window.location.href);
       }
       return;
@@ -187,12 +262,16 @@ const TrackingController: React.FC = () => {
       }
     }
 
-    // Synchronize GA4 / GTM according to Analytics consent
+    // Synchronize GA4 / GTM according to Analytics consent (never active on scanner/sensitive routes)
     syncAnalyticsConsent(consent, { hostname, pathname, search, hash, referrer });
 
-    // Synchronize Meta Pixel (PageView only) according to Marketing consent & hostname allowlist
-    syncAndTrackMetaPageView({ hostname, pathname, search, hash, referrer }, consent);
-  }, [location.pathname, location.search, location.hash, consent]);
+    // Synchronize Meta Pixel + CAPI PageView only when both client consent AND server receipt are verified
+    syncAndTrackMetaPageView(
+      { hostname, pathname, search, hash, referrer },
+      consent,
+      { serverConsentVerified: serverConsentStatus === 'verified' }
+    );
+  }, [location.pathname, location.search, location.hash, consent, serverConsentStatus]);
 
   return null;
 };

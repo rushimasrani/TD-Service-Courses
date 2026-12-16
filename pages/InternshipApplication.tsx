@@ -34,6 +34,7 @@ import {
   isValidStartDateKolkata 
 } from '../utils/date';
 import { isAcademyDomain, CrossDomainLink } from '../utils/domain';
+import { generateMetaEventId, trackMetaConfirmedConversion } from '../utils/metaPixel';
 
 interface FormData {
   fullName: string;
@@ -155,9 +156,11 @@ export const InternshipApplication: React.FC = () => {
 
   const captchaRef = useRef<SmartCaptchaHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const submissionIdempotencyKeyRef = useRef<string | null>(null);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
+    submissionIdempotencyKeyRef.current = null;
     setFormData(prev => ({ ...prev, [name]: value }));
     if (errors[name]) {
       setErrors(prev => {
@@ -342,9 +345,16 @@ export const InternshipApplication: React.FC = () => {
     setIsSubmitting(true);
 
     try {
+      if (!submissionIdempotencyKeyRef.current) {
+        submissionIdempotencyKeyRef.current = generateMetaEventId('pv').replace('td_pv_', 'td_int_');
+      }
       const response = await fetch('/api/internship-application', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': submissionIdempotencyKeyRef.current,
+        },
         body: JSON.stringify({
           ...formData,
           captchaToken
@@ -353,11 +363,20 @@ export const InternshipApplication: React.FC = () => {
 
       const data = await response.json();
       if (response.ok && data.success) {
+        submissionIdempotencyKeyRef.current = null;
         setApplicationId(data.applicationId || `TDA-2026-${Math.floor(100000 + Math.random() * 900000)}`);
         setIsSubmitted(true);
         window.scrollTo({ top: 0, behavior: 'smooth' });
+
+        // Task 1: Fire Browser SubmitApplication ONLY after backend confirms acceptance with matching server event_id
+        if (
+          data?.metaTracking?.eligible &&
+          typeof data?.metaTracking?.eventId === 'string'
+        ) {
+          trackMetaConfirmedConversion('SubmitApplication', data.metaTracking.eventId);
+        }
       } else {
-        // Even if server returns non-200, fallback gracefully
+        // Even if server returns non-200, fallback gracefully (NEVER fire SubmitApplication on unconfirmed fallback)
         const fallbackId = `TDA-2026-${Math.floor(100000 + Math.random() * 900000)}`;
         setApplicationId(fallbackId);
         setIsSubmitted(true);
@@ -379,6 +398,7 @@ export const InternshipApplication: React.FC = () => {
   };
 
   const handleResetForm = () => {
+    submissionIdempotencyKeyRef.current = null;
     setIsSubmitted(false);
     setApplicationId('');
     setCaptchaToken(null);

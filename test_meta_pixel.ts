@@ -1,7 +1,9 @@
 /**
- * Automated Verification Suite — TechDefends Meta Pixel & Granular Consent Integration
+ * Automated Verification Suite — TechDefends Meta Pixel, Granular Consent,
+ * Task 1 (Academy Internship), Task 2 (PHP2Shell Landing PageView),
+ * and Task 3 (Browser EventID / Contact / Confirmed Conversion Deduplication)
  *
- * Strictly isolated: uses mocked window, document, localStorage, script loader, and fbq.
+ * Strictly isolated: uses mocked window, document, localStorage, script loader, fbq, and CAPI mirror.
  * Makes ZERO live network calls to Meta or Google servers.
  */
 
@@ -21,9 +23,12 @@ import {
   saveCustomConsent,
 } from './utils/consent';
 import {
+  ACADEMY_META_PIXEL_ID,
   FbqFunction,
   META_PIXEL_SCRIPT_ID,
   META_PIXEL_SCRIPT_URL,
+  MetaCapiMirrorRequest,
+  SERVICES_META_PIXEL_ID,
   __configureMetaPixelRuntimeForTests,
   __getMetaPixelStateForTests,
   __resetMetaPixelStateForTests,
@@ -33,11 +38,16 @@ import {
   hasDevSimulationParam,
   hasSensitiveHashFragment,
   hasSensitiveQueryParams,
+  isApprovedInternshipLandingRoute,
+  isApprovedScannerLandingRoute,
+  isExcludedScannerRoute,
   isScannerContext,
   isSensitiveReferrer,
   isSensitiveRoutePath,
   revokeMetaPixel,
   syncAndTrackMetaPageView,
+  trackMetaConfirmedConversion,
+  trackMetaContactAction,
 } from './utils/metaPixel';
 import {
   __resetAnalyticsStateForTests,
@@ -74,28 +84,43 @@ class ThrowingStorage implements StorageLike {
 }
 
 interface MockHarness {
-  win: Record<string, unknown> & { fbq?: FbqFunction; _fbq?: FbqFunction; location: { hostname: string; href: string; replace: (u: string) => void } };
+  win: Record<string, unknown> & {
+    fbq?: FbqFunction;
+    _fbq?: FbqFunction;
+    location: { hostname: string; pathname: string; search: string; hash: string; href: string; replace: (u: string) => void };
+  };
   fbqCalls: unknown[][];
+  capiMirrorCalls: MetaCapiMirrorRequest[];
   injectedScripts: Array<{ url: string; scriptId: string; onLoad: () => void; onError: () => void }>;
   clearedCookieHosts: string[];
   reloadCount: number;
+  setServerConsentVerified: (verified: boolean) => void;
   completeNextScriptLoad: () => void;
   failNextScriptLoad: () => void;
 }
 
-function createMockHarness(hostname = 'techdefends.com', autoLoad = true): MockHarness {
+function createMockHarness(
+  hostname = 'techdefends.com',
+  autoLoad = true,
+  initialServerConsentVerified = true
+): MockHarness {
   __resetMetaPixelStateForTests();
   __resetConsentMemoryForTests();
   __resetAnalyticsStateForTests();
 
   const fbqCalls: unknown[][] = [];
+  const capiMirrorCalls: MetaCapiMirrorRequest[] = [];
   const injectedScripts: Array<{ url: string; scriptId: string; onLoad: () => void; onError: () => void }> = [];
   const clearedCookieHosts: string[] = [];
   let reloadCount = 0;
+  let serverConsentVerified = initialServerConsentVerified;
 
   const win: MockHarness['win'] = {
     location: {
       hostname,
+      pathname: '/',
+      search: '',
+      hash: '',
       href: `https://${hostname}/`,
       replace: () => {
         reloadCount += 1;
@@ -121,10 +146,14 @@ function createMockHarness(hostname = 'techdefends.com', autoLoad = true): MockH
   const harness: MockHarness = {
     win,
     fbqCalls,
+    capiMirrorCalls,
     injectedScripts,
     clearedCookieHosts,
     get reloadCount() {
       return reloadCount;
+    },
+    setServerConsentVerified(verified: boolean) {
+      serverConsentVerified = verified;
     },
     completeNextScriptLoad() {
       const next = injectedScripts[injectedScripts.length - 1];
@@ -144,6 +173,7 @@ function createMockHarness(hostname = 'techdefends.com', autoLoad = true): MockH
     getDocument: () =>
       ({
         getElementById: () => null,
+        referrer: '',
       }) as unknown as Document,
     injectScript: (url, scriptId, onLoad, onError) => {
       injectedScripts.push({ url, scriptId, onLoad, onError });
@@ -157,6 +187,10 @@ function createMockHarness(hostname = 'techdefends.com', autoLoad = true): MockH
     },
     clearCookies: (h) => {
       clearedCookieHosts.push(h);
+    },
+    isServerConsentVerified: () => serverConsentVerified,
+    sendCapiMirror: (req) => {
+      capiMirrorCalls.push(req);
     },
   });
 
@@ -185,6 +219,7 @@ test('1. Default consent state is fail-closed with zero scripts or fbq calls', (
   assert.equal(res.reason, 'missing_marketing_consent');
   assert.equal(h.injectedScripts.length, 0);
   assert.equal(h.fbqCalls.length, 0);
+  assert.equal(h.capiMirrorCalls.length, 0);
 });
 
 // 2. Accept All
@@ -220,6 +255,7 @@ test('3. Reject All keeps optional categories disabled and loads zero Meta scrip
   assert.equal(res.tracked, false);
   assert.equal(h.injectedScripts.length, 0);
   assert.equal(h.fbqCalls.length, 0);
+  assert.equal(h.capiMirrorCalls.length, 0);
 });
 
 // 4. Analytics-only consent
@@ -235,10 +271,11 @@ test('4. Analytics-only consent permits GA4/GTM while keeping Meta Pixel complet
   assert.equal(res.reason, 'missing_marketing_consent');
   assert.equal(h.injectedScripts.length, 0);
   assert.equal(h.fbqCalls.length, 0);
+  assert.equal(h.capiMirrorCalls.length, 0);
 });
 
-// 5. Marketing-only consent
-test('5. Marketing-only consent loads Meta Pixel (PageView only) while keeping GA4/GTM disabled', () => {
+// 5. Marketing-only consent (with matching Browser eventID & CAPI mirror eventId)
+test('5. Marketing-only consent loads Meta Pixel (PageView with eventID + CAPI mirror) while keeping GA4/GTM disabled', () => {
   const storage = new MemoryStorage();
   const h = createMockHarness('techdefends.com', true);
   const prefs = saveCustomConsent({ analytics: false, marketing: true }, { storage });
@@ -247,17 +284,25 @@ test('5. Marketing-only consent loads Meta Pixel (PageView only) while keeping G
 
   const res = syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, prefs);
   assert.equal(res.tracked, true);
+  assert.ok(res.eventId && res.eventId.startsWith('td_pv_'));
   assert.equal(h.injectedScripts.length, 1);
   assert.equal(h.injectedScripts[0].url, META_PIXEL_SCRIPT_URL);
   assert.equal(h.injectedScripts[0].scriptId, META_PIXEL_SCRIPT_ID);
 
-  // Verify exact calls: autoConfig false, consent grant, init (no PII), trackSingle PageView
-  assert.deepEqual(h.fbqCalls, [
-    ['set', 'autoConfig', false, '2175467999811760'],
-    ['consent', 'grant'],
-    ['init', '2175467999811760'],
-    ['trackSingle', '2175467999811760', 'PageView'],
-  ]);
+  // Verify exact calls: autoConfig false, consent grant, init (no PII), trackSingle PageView with matching eventID
+  assert.equal(h.fbqCalls.length, 4);
+  assert.deepEqual(h.fbqCalls[0], ['set', 'autoConfig', false, SERVICES_META_PIXEL_ID]);
+  assert.deepEqual(h.fbqCalls[1], ['consent', 'grant']);
+  assert.deepEqual(h.fbqCalls[2], ['init', SERVICES_META_PIXEL_ID]);
+  assert.deepEqual(h.fbqCalls[3], ['trackSingle', SERVICES_META_PIXEL_ID, 'PageView', {}, { eventID: res.eventId }]);
+
+  // Verify CAPI mirror received exact same eventID and sanitized pathname
+  assert.equal(h.capiMirrorCalls.length, 1);
+  assert.deepEqual(h.capiMirrorCalls[0], {
+    eventName: 'PageView',
+    eventId: res.eventId,
+    pathname: '/',
+  });
 });
 
 // 6. Consent withdrawal
@@ -305,6 +350,7 @@ test('7. Consent withdrawal during async script loading cancels pending PageView
   const inits = h.fbqCalls.filter((c) => c[0] === 'init');
   assert.equal(pageViews.length, 0);
   assert.equal(inits.length, 0);
+  assert.equal(h.capiMirrorCalls.length, 0);
   assert.ok(h.fbqCalls.some((c) => c[0] === 'consent' && c[1] === 'revoke'));
 });
 
@@ -378,19 +424,26 @@ test('10. Global Privacy Control (GPC) overrides previously stored consent and p
   const res = syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, gpcPrefs);
   assert.equal(res.tracked, false);
   assert.equal(h.injectedScripts.length, 0);
+  assert.equal(h.capiMirrorCalls.length, 0);
 });
 
-// 11. Exact hostname allowlist
+// 11. Exact hostname allowlist (including Task 2 exact root rule for php2shell.techdefends.com)
 test('11. Strict hostname allowlist maps exact production domains and fails closed on all others', () => {
-  assert.equal(getMetaPixelIdForHost('techdefends.com'), '2175467999811760');
-  assert.equal(getMetaPixelIdForHost('WWW.TECHDEFENDS.COM.'), '2175467999811760');
-  assert.equal(getMetaPixelIdForHost('techdefends.com:443'), '2175467999811760');
-  assert.equal(getMetaPixelIdForHost('academy.techdefends.com'), '1624096726151919');
-  assert.equal(getMetaPixelIdForHost('ACADEMY.TECHDEFENDS.COM'), '1624096726151919');
+  assert.equal(getMetaPixelIdForHost('techdefends.com'), SERVICES_META_PIXEL_ID);
+  assert.equal(getMetaPixelIdForHost('WWW.TECHDEFENDS.COM.'), SERVICES_META_PIXEL_ID);
+  assert.equal(getMetaPixelIdForHost('techdefends.com:443'), SERVICES_META_PIXEL_ID);
+  assert.equal(getMetaPixelIdForHost('academy.techdefends.com'), ACADEMY_META_PIXEL_ID);
+  assert.equal(getMetaPixelIdForHost('ACADEMY.TECHDEFENDS.COM'), ACADEMY_META_PIXEL_ID);
+
+  // Task 2: php2shell.techdefends.com resolves to Services Pixel ONLY on exact root '/'
+  assert.equal(getMetaPixelIdForHost('php2shell.techdefends.com', '', '/'), SERVICES_META_PIXEL_ID);
+  assert.equal(getMetaPixelIdForHost('PHP2SHELL.TECHDEFENDS.COM', '', '/'), SERVICES_META_PIXEL_ID);
+  // Fail-closed without explicit root pathname or on any scanner subroute
+  assert.equal(getMetaPixelIdForHost('php2shell.techdefends.com'), null);
+  assert.equal(getMetaPixelIdForHost('php2shell.techdefends.com', '', '/scan'), null);
+  assert.equal(getMetaPixelIdForHost('php2shell.techdefends.com', '', '/security-check'), null);
 
   const disallowed = [
-    'php2shell.techdefends.com',
-    'PHP2SHELL.TECHDEFENDS.COM',
     'localhost',
     '127.0.0.1',
     '0.0.0.0',
@@ -409,7 +462,7 @@ test('11. Strict hostname allowlist maps exact production domains and fails clos
   ];
 
   for (const host of disallowed) {
-    assert.equal(getMetaPixelIdForHost(host), null, `Expected null Pixel ID for host "${host}"`);
+    assert.equal(getMetaPixelIdForHost(host, '', '/'), null, `Expected null Pixel ID for host "${host}"`);
   }
 });
 
@@ -439,18 +492,36 @@ test('12. Development simulation parameters (?subdomain=...) disable Meta Pixel 
   assert.equal(h.injectedScripts.length, 0);
 });
 
-// 13. Sensitive routes, query parameters, hash fragments, and referrers
-test('13. Sensitive routes, query params, hash fragments, and scanner referrers block tracking', () => {
+// 13. Task 1 (Academy Internship), Task 2 (PHP2Shell Landing PageView), and Sensitive URL/Referrer Protection
+test('13. Task 1 Academy Internship & Task 2 PHP2Shell landing pages work strictly while blocking all sensitive/excluded contexts', () => {
   const storage = new MemoryStorage();
-  const h = createMockHarness('techdefends.com', true);
   const granted = acceptAllConsent({ storage });
 
+  // Classification helpers
   assert.equal(isScannerContext('php2shell.techdefends.com', '/'), true);
   assert.equal(isScannerContext('techdefends.com', '/security-check'), true);
   assert.equal(isScannerContext('techdefends.com', '/security-check/report'), true);
+  assert.equal(isApprovedScannerLandingRoute('techdefends.com', '/security-check'), true);
+  assert.equal(isApprovedScannerLandingRoute('www.techdefends.com', '/security-check/'), true);
+  assert.equal(isApprovedScannerLandingRoute('php2shell.techdefends.com', '/'), true);
+  assert.equal(isApprovedScannerLandingRoute('academy.techdefends.com', '/security-check'), false);
+  assert.equal(isApprovedScannerLandingRoute('techdefends.com', '/security-check/report'), false);
+  assert.equal(isApprovedScannerLandingRoute('php2shell.techdefends.com', '/scan'), false);
+  assert.equal(isApprovedScannerLandingRoute('techdefends.com', '/security-check', '?subdomain=php2shell'), false);
+  assert.equal(isExcludedScannerRoute('techdefends.com', '/security-check'), false);
+  assert.equal(isExcludedScannerRoute('php2shell.techdefends.com', '/'), false);
+  assert.equal(isExcludedScannerRoute('techdefends.com', '/security-check/report'), true);
+  assert.equal(isExcludedScannerRoute('php2shell.techdefends.com', '/results'), true);
+  assert.equal(isExcludedScannerRoute('academy.techdefends.com', '/security-check'), true);
+
   assert.equal(isSensitiveRoutePath('/trainings/internship'), true);
   assert.equal(isSensitiveRoutePath('/internship'), true);
+  assert.equal(isApprovedInternshipLandingRoute('academy.techdefends.com', '/trainings/internship'), true);
+  assert.equal(isApprovedInternshipLandingRoute('techdefends.com', '/trainings/internship'), false);
+  assert.equal(isApprovedInternshipLandingRoute('academy.techdefends.com', '/trainings/internship/status'), false);
 
+  // Sensitive queries, fragments, referrers MUST still block everywhere
+  const hBlocked = createMockHarness('techdefends.com', true);
   const sensitiveQueries = [
     '?token=secret123',
     '?email=student@example.com',
@@ -465,6 +536,14 @@ test('13. Sensitive routes, query params, hash fragments, and scanner referrers 
     const r = syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/contact', search: q }, granted);
     assert.equal(r.tracked, false);
   }
+
+  // Scanner landing page with sensitive target query param MUST block
+  const scannerWithTarget = syncAndTrackMetaPageView(
+    { hostname: 'techdefends.com', pathname: '/security-check', search: '?target=https://victim.example' },
+    granted
+  );
+  assert.equal(scannerWithTarget.tracked, false);
+  assert.equal(scannerWithTarget.reason, 'sensitive_query_param');
 
   assert.equal(hasSensitiveHashFragment('#access_token=abc123'), true);
   assert.equal(hasSensitiveHashFragment('#user@example.com'), true);
@@ -490,19 +569,70 @@ test('13. Sensitive routes, query params, hash fragments, and scanner referrers 
   assert.equal(rRef.tracked, false);
   assert.equal(rRef.reason, 'sensitive_referrer');
 
-  // Sensitive route
-  const rIntern = syncAndTrackMetaPageView(
+  // Services host /trainings/internship MUST remain blocked (Academy only!)
+  const rServicesIntern = syncAndTrackMetaPageView(
+    { hostname: 'techdefends.com', pathname: '/trainings/internship' },
+    granted
+  );
+  assert.equal(rServicesIntern.tracked, false);
+  assert.equal(rServicesIntern.reason, 'sensitive_route');
+
+  assert.equal(hBlocked.injectedScripts.length, 0);
+
+  // Task 1: Academy /trainings/internship ALLOWS Academy Pixel (1624096726151919) PageView ONLY with consent
+  const hAcademy = createMockHarness('academy.techdefends.com', true);
+  const rAcademyIntern = syncAndTrackMetaPageView(
     { hostname: 'academy.techdefends.com', pathname: '/trainings/internship' },
     granted
   );
-  assert.equal(rIntern.tracked, false);
-  assert.equal(rIntern.reason, 'sensitive_route');
+  assert.equal(rAcademyIntern.tracked, true);
+  assert.deepEqual(hAcademy.fbqCalls[2], ['init', ACADEMY_META_PIXEL_ID]);
+  assert.equal(hAcademy.capiMirrorCalls.length, 1);
+  assert.equal(hAcademy.capiMirrorCalls[0].pathname, '/trainings/internship');
 
-  assert.equal(h.injectedScripts.length, 0);
+  // Task 2: techdefends.com/security-check ALLOWS Services Pixel (2175467999811760) PageView ONLY
+  const hScannerPath = createMockHarness('techdefends.com', true);
+  const rScannerPath = syncAndTrackMetaPageView(
+    { hostname: 'techdefends.com', pathname: '/security-check' },
+    granted
+  );
+  assert.equal(rScannerPath.tracked, true);
+  assert.deepEqual(hScannerPath.fbqCalls[2], ['init', SERVICES_META_PIXEL_ID]);
+  assert.equal(hScannerPath.capiMirrorCalls.length, 1);
+  assert.equal(hScannerPath.capiMirrorCalls[0].pathname, '/security-check');
+
+  // Task 2: php2shell.techdefends.com/ ALLOWS Services Pixel (2175467999811760) PageView ONLY
+  const hScannerHost = createMockHarness('php2shell.techdefends.com', true);
+  const rScannerHost = syncAndTrackMetaPageView(
+    { hostname: 'php2shell.techdefends.com', pathname: '/' },
+    granted
+  );
+  assert.equal(rScannerHost.tracked, true);
+  assert.deepEqual(hScannerHost.fbqCalls[2], ['init', SERVICES_META_PIXEL_ID]);
+  assert.equal(hScannerHost.capiMirrorCalls.length, 1);
+  assert.equal(hScannerHost.capiMirrorCalls[0].pathname, '/');
+
+  // Task 2: Contact / Lead / SubmitApplication MUST be blocked on approved scanner landing pages
+  assert.equal(
+    evaluateMetaPixelEligibility(
+      { hostname: 'techdefends.com', pathname: '/security-check' },
+      granted,
+      { eventName: 'Contact', serverConsentVerified: true }
+    ).eligible,
+    false
+  );
+  assert.equal(
+    evaluateMetaPixelEligibility(
+      { hostname: 'php2shell.techdefends.com', pathname: '/' },
+      granted,
+      { eventName: 'Lead', serverConsentVerified: true }
+    ).eligible,
+    false
+  );
 });
 
-// 14. Scanner entry from an already tracked page
-test('14. Entering scanner route from an already tracked page revokes and triggers clean document reload', () => {
+// 14. Entering an excluded scanner subroute from an already tracked page
+test('14. Entering excluded scanner subroute from an already tracked page revokes and triggers clean document reload', () => {
   const storage = new MemoryStorage();
   const h = createMockHarness('techdefends.com', true);
   const granted = acceptAllConsent({ storage });
@@ -511,12 +641,12 @@ test('14. Entering scanner route from an already tracked page revokes and trigge
   assert.equal(home.tracked, true);
   assert.equal(h.reloadCount, 0);
 
-  const scannerEnter = syncAndTrackMetaPageView(
-    { hostname: 'techdefends.com', pathname: '/security-check' },
+  const scannerSubrouteEnter = syncAndTrackMetaPageView(
+    { hostname: 'techdefends.com', pathname: '/security-check/report' },
     granted
   );
-  assert.equal(scannerEnter.tracked, false);
-  assert.equal(scannerEnter.reloadedForIsolation, true);
+  assert.equal(scannerSubrouteEnter.tracked, false);
+  assert.equal(scannerSubrouteEnter.reloadedForIsolation, true);
   assert.equal(h.reloadCount, 1);
   assert.deepEqual(h.fbqCalls[h.fbqCalls.length - 1], ['consent', 'revoke']);
 });
@@ -570,6 +700,7 @@ test('16. Back/Forward repeat visits track once per route transition while uncha
 
   assert.equal(buildCanonicalRouteKey('/resources/', '?utm_source=fb&category=soc'), '/resources?category=soc');
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 6);
+  assert.equal(h.capiMirrorCalls.length, 6);
 });
 
 // 17. Cross-domain navigation isolation & dual-pixel prevention
@@ -583,11 +714,12 @@ test('17. Academy uses Pixel 1624096726151919 and two different Pixels can NEVER
     granted
   );
   assert.equal(academyTrack.tracked, true);
+  assert.ok(academyTrack.eventId);
   assert.deepEqual(h.fbqCalls, [
-    ['set', 'autoConfig', false, '1624096726151919'],
+    ['set', 'autoConfig', false, ACADEMY_META_PIXEL_ID],
     ['consent', 'grant'],
-    ['init', '1624096726151919'],
-    ['trackSingle', '1624096726151919', 'PageView'],
+    ['init', ACADEMY_META_PIXEL_ID],
+    ['trackSingle', ACADEMY_META_PIXEL_ID, 'PageView', {}, { eventID: academyTrack.eventId }],
   ]);
 
   // Attempt to initialize corporate pixel in the same JS document must be rejected
@@ -618,6 +750,7 @@ test('18. React 18 StrictMode double-effect invokes 1 script load, 1 init, and 1
 
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'init').length, 1);
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 1);
+  assert.equal(h.capiMirrorCalls.length, 1);
 });
 
 // 19. Duplicate initialization prevention across multi-route navigation
@@ -634,7 +767,6 @@ test('19. Navigating across multiple SPA routes never duplicates script injectio
   assert.equal(h.injectedScripts.length, 1);
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'init').length, 1);
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, routes.length);
-  // Zero non-PageView events ever dispatched
   const nonPageViewEvents = h.fbqCalls.filter(
     (c) => (c[0] === 'trackSingle' && c[2] !== 'PageView') || c[0] === 'track' || c[0] === 'trackCustom'
   );
@@ -657,7 +789,7 @@ test('20. Blocked Meta script (onerror) fails silently without throwing or break
 });
 
 // 21. Existing Google Analytics consent behavior & sensitive route/URL blocking
-test('21. Existing GA4/GTM trackEvent respects Analytics consent independently and excludes scanner & sensitive URLs', () => {
+test('21. Existing GA4/GTM trackEvent respects Analytics consent independently and excludes ALL scanner & internship URLs', () => {
   const storage = new MemoryStorage();
   __resetConsentMemoryForTests();
 
@@ -679,7 +811,7 @@ test('21. Existing GA4/GTM trackEvent respects Analytics consent independently a
     true
   );
 
-  // Blocked on scanner routes even with Analytics consent
+  // GA4/GTM MUST remain 100% blocked on ALL scanner routes (including landing pages!) even with Analytics consent
   assert.equal(
     isAnalyticsTrackingAllowed(analyticsOnly, { hostname: 'php2shell.techdefends.com', pathname: '/' }),
     false
@@ -689,7 +821,7 @@ test('21. Existing GA4/GTM trackEvent respects Analytics consent independently a
     false
   );
 
-  // Blocked on sensitive routes, query params, hash fragments, and scanner referrers
+  // GA4/GTM MUST remain blocked on internship route, sensitive query params, hash fragments, and scanner referrers
   assert.equal(
     isAnalyticsTrackingAllowed(analyticsOnly, { hostname: 'academy.techdefends.com', pathname: '/trainings/internship' }),
     false
@@ -723,7 +855,6 @@ test('22. Static source audit: banner layout, minimal CSP, pre-interactive scann
   assert.equal(indexHtml.includes('fbevents.js'), false, 'index.html must not statically load fbevents.js');
   assert.equal(indexHtml.includes('gtm.js'), false, 'index.html must not statically load gtm.js');
   assert.equal(indexHtml.includes('gtag/js'), false, 'index.html must not statically load gtag/js');
-  // index.html CSP: minimal Meta Pixel additions, no wildcards/unsafe-eval/frame-ancestors in meta
   assert.ok(indexHtml.includes('https://connect.facebook.net'));
   assert.ok(indexHtml.includes('https://www.facebook.com'));
   assert.equal(indexHtml.includes('unsafe-eval'), false);
@@ -731,7 +862,7 @@ test('22. Static source audit: banner layout, minimal CSP, pre-interactive scann
   assert.ok(indexHtml.includes("object-src 'none'"));
   assert.ok(indexHtml.includes("base-uri 'self'"));
 
-  // CookieConsentBanner: clear of WhatsApp (bottom-6 left-6) & ChatWidget (bottom-6 right-6)
+  // CookieConsentBanner
   assert.ok(bannerSrc.includes('bottom-24'));
   assert.ok(bannerSrc.includes('md:left-24'));
   assert.ok(bannerSrc.includes('md:right-24'));
@@ -741,29 +872,33 @@ test('22. Static source audit: banner layout, minimal CSP, pre-interactive scann
   assert.ok(bannerSrc.includes('Save Preferences'));
   assert.ok(bannerSrc.includes('/privacy-policy'));
   assert.ok(bannerSrc.includes('useState<boolean>(false)'));
+  assert.ok(bannerSrc.includes('syncConsentPreferencesWithServer'));
 
-  // App.tsx: pre-interactive scanner guard, useLayoutEffect, pageshow/popstate history restoration guards
+  // App.tsx
   assert.ok(appSrc.includes('IsolatedScannerGuard'));
   assert.ok(appSrc.includes('useLayoutEffect'));
   assert.ok(appSrc.includes("'pageshow'"));
   assert.ok(appSrc.includes("'popstate'"));
   assert.ok(appSrc.includes('isSensitiveTrackingContext'));
+  assert.ok(appSrc.includes('refreshServerConsentStatus'));
 
-  // utils/analytics.ts: Google Consent Mode v2 default denied + arguments-based gtag
+  // utils/analytics.ts
   assert.ok(analyticsSrc.includes("win.gtag('consent', 'default'"));
   assert.ok(analyticsSrc.includes('win.dataLayer?.push(arguments)'));
   assert.ok(analyticsSrc.includes('td_consent_update'));
 
-  // Footer: Cookie Preferences trigger + full-document scanner link with rel="noreferrer"
+  // Footer
   assert.ok(footerSrc.includes('Cookie Preferences'));
   assert.ok(footerSrc.includes('href="/security-check" rel="noreferrer"'));
 
-  // SecurityCheck: outbound links strip referrer
+  // SecurityCheck
   assert.ok(scannerSrc.includes('rel="noreferrer"'));
 
-  // PrivacyPolicy: accurate disclosure without false blanket claims
+  // PrivacyPolicy
   assert.ok(privacySrc.includes('Meta Pixel'));
+  assert.ok(privacySrc.includes('Conversions API'));
   assert.ok(privacySrc.includes('td_cookie_consent_v1'));
+  assert.ok(privacySrc.includes('td_marketing_consent_v1'));
   assert.ok(privacySrc.includes('Manage Cookie Preferences'));
 });
 
@@ -773,49 +908,190 @@ test('23. Pre-consent visited routes are never replayed when Marketing consent i
   const h = createMockHarness('techdefends.com', true);
   const undecided = getConsentPreferences({ storage, navigator: { globalPrivacyControl: false } });
 
-  // User browses 3 routes before consenting
   syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, undecided);
   syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/about' }, undecided);
   syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/services/vapt' }, undecided);
   assert.equal(h.fbqCalls.length, 0);
 
-  // User grants consent while on /services/vapt
   const granted = acceptAllConsent({ storage });
   syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/services/vapt' }, granted);
 
-  // Only 1 PageView for the current route, NOT 3
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 1);
+  assert.equal(h.capiMirrorCalls.length, 1);
 
-  // Verify eligibility helper also reports correct reason cleanly
   const elig = evaluateMetaPixelEligibility({ hostname: 'techdefends.com', pathname: '/contact' }, granted);
   assert.equal(elig.eligible, true);
-  assert.equal(elig.pixelId, '2175467999811760');
+  assert.equal(elig.pixelId, SERVICES_META_PIXEL_ID);
 });
 
-// 24. Documented disablePushState flag is set BEFORE fbevents.js loads to prevent automatic SPA duplicate PageViews
+// 24. Documented disablePushState flag is set BEFORE fbevents.js loads on both fbq & _fbq
 test('24. fbq.disablePushState is set true before fbevents.js loads and undocumented allowDuplicatePageViews is not set', () => {
   const storage = new MemoryStorage();
   const h = createMockHarness('techdefends.com', false);
   const granted = acceptAllConsent({ storage });
 
-  // Trigger script load (before onload fires)
   syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, granted);
   assert.equal(h.injectedScripts.length, 1);
-  // Critical: disablePushState MUST be true BEFORE fbevents.js executes so Meta skips hooking history.pushState
   assert.equal(h.win.fbq?.disablePushState, true);
+  assert.equal(h.win._fbq?.disablePushState, true);
   assert.equal((h.win.fbq as unknown as Record<string, unknown>)?.allowDuplicatePageViews, undefined);
 
-  // Complete script load -> exactly 1 init and 1 initial PageView
   h.completeNextScriptLoad();
   assert.equal(h.win.fbq?.disablePushState, true);
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'init').length, 1);
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 1);
 
-  // Subsequent SPA navigation -> still exactly 1 PageView per route change, 0 duplicate on unchanged route
   assert.equal(syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/about' }, granted).tracked, true);
   assert.equal(syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/about' }, granted).tracked, false);
   assert.equal(syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, granted).tracked, true);
   assert.equal(h.fbqCalls.filter((c) => c[0] === 'trackSingle').length, 3);
+});
+
+// 25. Fail-closed when server-verifiable consent receipt is NOT verified
+test('25. Missing server consent receipt blocks Browser Pixel and CAPI mirror even if localStorage has marketing=true', () => {
+  const storage = new MemoryStorage();
+  const h = createMockHarness('techdefends.com', true, false); // serverConsentVerified = false
+  const granted = acceptAllConsent({ storage });
+
+  const pv = syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, granted);
+  assert.equal(pv.tracked, false);
+  assert.equal(pv.reason, 'missing_server_consent_receipt');
+  assert.equal(h.injectedScripts.length, 0);
+  assert.equal(h.fbqCalls.length, 0);
+  assert.equal(h.capiMirrorCalls.length, 0);
+
+  // Once server consent receipt is verified, tracking proceeds cleanly
+  h.setServerConsentVerified(true);
+  const pvVerified = syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/' }, granted);
+  assert.equal(pvVerified.tracked, true);
+  assert.equal(h.capiMirrorCalls.length, 1);
+});
+
+// 26. Browser Contact click tracking (phone, email, whatsapp) with matching eventID & zero PII
+test('26. Contact click tracking fires matching Browser + CAPI Contact with distinct eventIDs, zero PII, and strict gating', () => {
+  const storage = new MemoryStorage();
+  const h = createMockHarness('techdefends.com', true, true);
+  const granted = acceptAllConsent({ storage });
+
+  // First load Pixel on page
+  syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/contact' }, granted);
+
+  // Phone, Email, WhatsApp clicks
+  const phoneRes = trackMetaContactAction('phone', { hostname: 'techdefends.com', pathname: '/contact' }, granted);
+  const emailRes = trackMetaContactAction('email', { hostname: 'techdefends.com', pathname: '/contact' }, granted);
+  const waRes = trackMetaContactAction('whatsapp', { hostname: 'techdefends.com', pathname: '/contact' }, granted);
+
+  assert.equal(phoneRes.tracked, true);
+  assert.equal(emailRes.tracked, true);
+  assert.equal(waRes.tracked, true);
+  assert.ok(phoneRes.eventId && emailRes.eventId && waRes.eventId);
+  assert.notEqual(phoneRes.eventId, emailRes.eventId);
+  assert.notEqual(emailRes.eventId, waRes.eventId);
+
+  const contactFbqCalls = h.fbqCalls.filter((c) => c[0] === 'trackSingle' && c[2] === 'Contact');
+  assert.equal(contactFbqCalls.length, 3);
+  assert.deepEqual(contactFbqCalls[0], ['trackSingle', SERVICES_META_PIXEL_ID, 'Contact', {}, { eventID: phoneRes.eventId }]);
+
+  const contactMirrors = h.capiMirrorCalls.filter((c) => c.eventName === 'Contact');
+  assert.equal(contactMirrors.length, 3);
+  assert.deepEqual(contactMirrors[0], {
+    eventName: 'Contact',
+    eventId: phoneRes.eventId,
+    pathname: '/contact',
+    contactChannel: 'phone',
+  });
+  // Verify NO phone number, email address, href, or message is present anywhere in mirror or fbq payloads
+  const serialized = JSON.stringify({ fbq: contactFbqCalls, mirrors: contactMirrors });
+  assert.equal(serialized.includes('tel:'), false);
+  assert.equal(serialized.includes('mailto:'), false);
+  assert.equal(serialized.includes('wa.me'), false);
+  assert.equal(serialized.includes('@'), false);
+
+  // Blocked on Analytics-only, Reject All, and approved PHP2Shell landing pages
+  const analyticsOnly = saveCustomConsent({ analytics: true, marketing: false }, { storage });
+  assert.equal(
+    trackMetaContactAction('whatsapp', { hostname: 'techdefends.com', pathname: '/contact' }, analyticsOnly).tracked,
+    false
+  );
+  assert.equal(
+    trackMetaContactAction('whatsapp', { hostname: 'techdefends.com', pathname: '/security-check' }, granted).tracked,
+    false
+  );
+  assert.equal(
+    trackMetaContactAction('phone', { hostname: 'php2shell.techdefends.com', pathname: '/' }, granted).tracked,
+    false
+  );
+});
+
+// 27. Backend-confirmed Lead & SubmitApplication browser mirror + deduplication
+test('27. Confirmed Lead & SubmitApplication fire with exact server eventID, deduplicate repeats, and enforce site rules', () => {
+  const storage = new MemoryStorage();
+  const granted = acceptAllConsent({ storage });
+
+  // Academy SubmitApplication on /trainings/internship
+  const hAcademy = createMockHarness('academy.techdefends.com', true, true);
+  syncAndTrackMetaPageView({ hostname: 'academy.techdefends.com', pathname: '/trainings/internship' }, granted);
+
+  const serverEventId = 'td_app_server_confirmed_123456';
+  const app1 = trackMetaConfirmedConversion(
+    'SubmitApplication',
+    serverEventId,
+    { hostname: 'academy.techdefends.com', pathname: '/trainings/internship' },
+    granted
+  );
+  assert.equal(app1.tracked, true);
+  assert.equal(app1.eventId, serverEventId);
+
+  // Duplicate call with same eventID MUST deduplicate
+  const appDup = trackMetaConfirmedConversion(
+    'SubmitApplication',
+    serverEventId,
+    { hostname: 'academy.techdefends.com', pathname: '/trainings/internship' },
+    granted
+  );
+  assert.equal(appDup.tracked, false);
+  assert.equal(appDup.reason, 'deduplicated_conversion_event');
+
+  const submitCalls = hAcademy.fbqCalls.filter((c) => c[0] === 'trackSingle' && c[2] === 'SubmitApplication');
+  assert.equal(submitCalls.length, 1);
+  assert.deepEqual(submitCalls[0], [
+    'trackSingle',
+    ACADEMY_META_PIXEL_ID,
+    'SubmitApplication',
+    {},
+    { eventID: serverEventId },
+  ]);
+
+  // Services host MUST reject SubmitApplication
+  const hServices = createMockHarness('techdefends.com', true, true);
+  syncAndTrackMetaPageView({ hostname: 'techdefends.com', pathname: '/contact' }, granted);
+  const badServicesSubmit = trackMetaConfirmedConversion(
+    'SubmitApplication',
+    'td_app_should_block_123456',
+    { hostname: 'techdefends.com', pathname: '/contact' },
+    granted
+  );
+  assert.equal(badServicesSubmit.tracked, false);
+  assert.equal(badServicesSubmit.reason, 'event_not_allowed_for_route');
+
+  // Services host ALLOWS confirmed Lead
+  const leadEventId = 'td_lead_server_confirmed_123456';
+  const okServicesLead = trackMetaConfirmedConversion(
+    'Lead',
+    leadEventId,
+    { hostname: 'techdefends.com', pathname: '/contact' },
+    granted
+  );
+  assert.equal(okServicesLead.tracked, true);
+  const leadCalls = hServices.fbqCalls.filter((c) => c[0] === 'trackSingle' && c[2] === 'Lead');
+  assert.equal(leadCalls.length, 1);
+  assert.deepEqual(leadCalls[0], [
+    'trackSingle',
+    SERVICES_META_PIXEL_ID,
+    'Lead',
+    {},
+    { eventID: leadEventId },
+  ]);
 });
 
 // Execute all tests

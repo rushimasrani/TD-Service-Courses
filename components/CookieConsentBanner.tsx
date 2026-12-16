@@ -10,8 +10,9 @@ import {
   saveCustomConsent,
   subscribeConsent,
   subscribeCookiePreferencesModal,
+  syncConsentPreferencesWithServer,
 } from '../utils/consent';
-import { isScannerContext } from '../utils/metaPixel';
+import { isExcludedScannerRoute } from '../utils/metaPixel';
 
 const CookieConsentBanner: React.FC = () => {
   const location = useLocation();
@@ -25,7 +26,7 @@ const CookieConsentBanner: React.FC = () => {
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-  const isScanner = isScannerContext(hostname, location.pathname, location.search);
+  const isExcludedScanner = isExcludedScannerRoute(hostname, location.pathname, location.search);
   const gpcEnabled = isGlobalPrivacyControlEnabled();
 
   useEffect(() => {
@@ -50,12 +51,12 @@ const CookieConsentBanner: React.FC = () => {
     };
   }, []);
 
-  // Close modal cleanly if navigating onto a scanner context
+  // Close modal cleanly if navigating onto an excluded scanner context
   useEffect(() => {
-    if (isScanner && isModalOpen) {
+    if (isExcludedScanner && isModalOpen) {
       setIsModalOpen(false);
     }
-  }, [isScanner, isModalOpen]);
+  }, [isExcludedScanner, isModalOpen]);
 
   // Keyboard Escape handling & focus trapping for the Preferences modal
   useEffect(() => {
@@ -99,7 +100,7 @@ const CookieConsentBanner: React.FC = () => {
     };
   }, [isModalOpen]);
 
-  if (isScanner) {
+  if (isExcludedScanner) {
     return null;
   }
 
@@ -118,23 +119,26 @@ const CookieConsentBanner: React.FC = () => {
   };
 
   const handleAcceptAll = () => {
-    acceptAllConsent();
+    const saved = acceptAllConsent();
     setIsModalOpen(false);
+    void syncConsentPreferencesWithServer(saved);
   };
 
   const handleRejectAll = () => {
-    rejectAllConsent();
+    const saved = rejectAllConsent();
     setIsModalOpen(false);
+    void syncConsentPreferencesWithServer(saved);
   };
 
   const handleSavePreferences = (e: React.FormEvent) => {
     e.preventDefault();
-    saveCustomConsent({
+    const saved = saveCustomConsent({
       analytics: analyticsDraft,
       marketing: marketingDraft,
     });
     setIsModalOpen(false);
     previousFocusRef.current?.focus();
+    void syncConsentPreferencesWithServer(saved);
   };
 
   const showBanner = !isModalOpen && consent.status === 'undecided';
@@ -159,7 +163,7 @@ const CookieConsentBanner: React.FC = () => {
                 </p>
                 <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
                   We use strictly necessary storage to run this website and optional Analytics and
-                  Marketing cookies (including Meta Pixel page views on eligible domains) only if
+                  Marketing measurement (Meta Pixel and Conversions API on eligible domains) only if
                   you opt in. Read our{' '}
                   <Link
                     to="/privacy-policy"
@@ -318,9 +322,10 @@ const CookieConsentBanner: React.FC = () => {
                         Marketing Cookies
                       </span>
                       <span className="text-xs text-slate-600 mt-1 block leading-relaxed">
-                        Enables Meta Pixel PageView measurement on eligible TechDefends and Academy
-                        domains. Disabled by default and never active on the PHP2Shell Security
-                        Check tool.
+                        Enables Meta Pixel and Conversions API measurement (page views, direct
+                        contact actions, and confirmed enquiries/applications) on eligible
+                        TechDefends and Academy pages. Disabled by default; never sends personal
+                        form fields, resumes, or PHP2Shell scan targets or results.
                       </span>
                     </div>
                     <div className="flex items-center flex-shrink-0 pt-0.5">

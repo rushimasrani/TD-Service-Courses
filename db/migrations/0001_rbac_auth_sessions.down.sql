@@ -1,0 +1,8 @@
+-- TD-WMS Migration 0001 DOWN (TEST ROLLBACK ONLY — NEVER RUN ON PRODUCTION WITH LIVE DATA)
+
+DROP TABLE IF EXISTS admin_sessions;
+DROP TABLE IF EXISTS admin_mfa_recovery_codes;
+DROP TABLE IF EXISTS admin_users;
+DROP TABLE IF EXISTS role_permissions;
+DROP TABLE IF EXISTS permissions;
+DROP TABLE IF EXISTS roles;

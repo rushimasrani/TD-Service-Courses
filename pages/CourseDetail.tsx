@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useParams, useLocation, Link } from 'react-router-dom';
 import { trackEvent } from '../utils/analytics';
+import { generateMetaEventId, trackMetaConfirmedConversion } from '../utils/metaPixel';
 import { ArrowRight, CheckCircle, Clock, ShieldCheck, Terminal, Target, HeartHandshake, Briefcase, IndianRupee, MessageSquare, Star, Quote, ChevronDown, Download, X, GitCompare, Loader2, AlertCircle } from 'lucide-react';
 import jsPDF from 'jspdf';
 import { motion } from 'framer-motion';
@@ -630,6 +631,7 @@ export const COURSES_DATA: Record<string, any> = {
 
 const CourseDetail: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
+  const location = useLocation();
   const course = slug ? COURSES_DATA[slug] : null;
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -642,6 +644,7 @@ const CourseDetail: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitStatus, setSubmitStatus] = useState<'success' | 'error' | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const submissionIdempotencyKeyRef = useRef<string | null>(null);
 
   
   const generateSchema = () => {
@@ -684,23 +687,48 @@ const CourseDetail: React.FC = () => {
 
   const handleInquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setIsSubmitting(true);
     setSubmitStatus(null);
     setErrorMessage('');
-    
+
+    if (!submissionIdempotencyKeyRef.current) {
+      submissionIdempotencyKeyRef.current = generateMetaEventId('ct');
+    }
+    const idempotencyKey = submissionIdempotencyKeyRef.current;
+
     try {
       const response = await fetch('/api/inquiry', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...formData, course: course?.title })
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify({
+          ...formData,
+          course: course?.title,
+          leadType: 'training_enquiry',
+          sourcePage: location.pathname,
+        }),
       });
-      
-      if (response.ok) {
+
+      const responseData = await response.json().catch(() => null);
+
+      if (response.ok && responseData?.success) {
         setSubmitStatus('success');
+        submissionIdempotencyKeyRef.current = null;
         trackEvent('generate_lead', {
           lead_type: 'training_enquiry',
           course_id: course?.title
         });
+        if (responseData?.metaTracking?.eligible && typeof responseData?.metaTracking?.eventId === 'string') {
+          trackMetaConfirmedConversion('Lead', responseData.metaTracking.eventId, {
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+          });
+        }
         setFormData({ name: '', email: '', phone: '', message: '' });
         // Optionally close modal after delay
         setTimeout(() => {
@@ -708,10 +736,9 @@ const CourseDetail: React.FC = () => {
           setSubmitStatus(null);
         }, 3000);
       } else {
-        const errorData = await response.json().catch(() => null);
-        console.error(`Submission failed (HTTP ${response.status}):`, errorData || 'Invalid JSON response from server');
+        console.error(`Submission failed (HTTP ${response.status}):`, responseData || 'Invalid JSON response from server');
         setSubmitStatus('error');
-        
+
         let userMessage = "We couldn't submit your enquiry right now. Please try again or contact us on WhatsApp.";
         if (response.status === 400) {
           userMessage = "Please check your inputs and try again.";
@@ -1176,19 +1203,19 @@ const CourseDetail: React.FC = () => {
 
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1">Full Name *</label>
-                  <input type="text" required value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="John Doe" />
+                  <input type="text" required value={formData.name} onChange={e => { submissionIdempotencyKeyRef.current = null; setFormData({...formData, name: e.target.value}); }} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="John Doe" />
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1">Email Address *</label>
-                  <input type="email" required value={formData.email} onChange={e => setFormData({...formData, email: e.target.value})} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="john@example.com" />
+                  <input type="email" required value={formData.email} onChange={e => { submissionIdempotencyKeyRef.current = null; setFormData({...formData, email: e.target.value}); }} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="john@example.com" />
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1">Phone Number *</label>
-                  <input type="tel" required value={formData.phone} onChange={e => setFormData({...formData, phone: e.target.value})} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="+91 9876543210" />
+                  <input type="tel" required value={formData.phone} onChange={e => { submissionIdempotencyKeyRef.current = null; setFormData({...formData, phone: e.target.value}); }} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="+91 9876543210" />
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-slate-700 mb-1">Message (Optional)</label>
-                  <textarea value={formData.message} onChange={e => setFormData({...formData, message: e.target.value})} rows={3} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="How can we help you?"></textarea>
+                  <textarea value={formData.message} onChange={e => { submissionIdempotencyKeyRef.current = null; setFormData({...formData, message: e.target.value}); }} rows={3} className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-brand-600 focus:border-brand-600 transition-all outline-none" placeholder="How can we help you?"></textarea>
                 </div>
                 <button type="submit" disabled={isSubmitting} className="w-full py-4 bg-brand-600 hover:bg-brand-700 text-white font-bold rounded-xl transition-colors shadow-lg shadow-brand-900/20 mt-4 disabled:opacity-70 flex justify-center items-center gap-2">
                   {isSubmitting && <Loader2 size={20} className="animate-spin" />}
